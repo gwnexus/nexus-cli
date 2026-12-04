@@ -339,6 +339,12 @@ fn workspace_change(
     }
 }
 
+/// Whether a file deleted locally was changed in the fork (`body`) since
+/// the record; without a record the fork version was never synced here.
+fn deleted_over_fork_change(recorded: Option<&str>, body: &str) -> bool {
+    !recorded.is_some_and(|r| nexus_core::hash::hash_matches_text(r, body))
+}
+
 /// Whether `local` and the fork's `body` both changed since the record.
 fn changed_on_both_sides(local: &str, recorded: Option<&str>, body: &str) -> bool {
     use crate::cmd::workspace_state::{classify_workspace_file, State};
@@ -828,6 +834,14 @@ pub async fn run(
         .map(|(key, _)| key.clone())
         .collect();
     deleted.sort();
+    // A file deleted locally that the fork changed since the record is a
+    // conflict too: deleting it would drop the fork's change.
+    conflicted.extend(
+        deleted
+            .iter()
+            .filter(|key| deleted_over_fork_change(recorded_hash(key, &manifest), &desired[*key]))
+            .cloned(),
+    );
     // Fork files outside the selection go into the new fork unchanged.
     let mut kept = kept_fork_files(&desired, only);
     kept.extend(newer_in_fork);
@@ -1124,6 +1138,16 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("not valid JSON"), "{err}");
+    }
+
+    #[test]
+    fn test_deleted_over_fork_change() {
+        let recorded = sha256_hex("a\n");
+        // The fork kept the recorded version: deleting it is a plain change.
+        assert!(!deleted_over_fork_change(Some(&recorded), "a\n"));
+        // The fork changed it since: deleting would drop that change.
+        assert!(deleted_over_fork_change(Some(&recorded), "hub\n"));
+        assert!(deleted_over_fork_change(None, "a\n"));
     }
 
     #[test]

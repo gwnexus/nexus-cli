@@ -2171,8 +2171,15 @@ pub async fn run_with_root_hook(
         if !v2_ok {
             match client.export_workspace(&project_id).await {
                 Ok(ws_export) => {
-                    // The legacy export carries no fork revision.
-                    super::fork_base::record_or_warn(&workspace, &project_id, None, None);
+                    // The legacy export carries no fork revision, which does
+                    // not tell whether the hub has them: a recorded base
+                    // stays as it was.
+                    if matches!(super::fork_base::load(&workspace, &project_id), Ok(Some(_))) {
+                        println!(
+                            "   {} Workspace pulled through the legacy export: nexus push stays checked against the fork of the previous pull",
+                            style("i").bold().blue()
+                        );
+                    }
                     // Check if workspace provisioning is explicitly disabled
                     if ws_export.workspace_provisioning_enabled == Some(false) {
                         println!(
