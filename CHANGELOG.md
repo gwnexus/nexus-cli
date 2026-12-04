@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.52.1] - 2026-12-04
+
 ### Fixed
 - **Shadowed projects keep tracked devbox files as committed.** A git exclude does not cover tracked files, so `nexus pull` no longer writes the Nexus version of `devbox.json` or a devbox script over a file git tracks with different committed content when the project is shadowed (level `ai` or `nexus`, or the devbox files shadowed). The file is kept with a `kept:` line and listed at the end, also with `-y`; `--force` still writes it. A working copy that already carries an earlier Nexus version is kept too, with a hint to `git diff` and `git restore`. `nexus pull --dry-run` shows such files as `KEEP tracked, shadowed project`. A devbox file that is a symlink is checked against the tracked file it points to.
 
