@@ -1312,7 +1312,13 @@ server level.
 Every `nexus pull` writes the server's `git_exclude` list into a managed
 block in `.git/info/exclude` (`# >>> nexus managed exclude (server)`); paths
 the server stops sending are removed from it, your own lines are never
-touched, and unsafe entries (absolute, `..`, `!`, `#`) are ignored. `nexus
+touched, and unsafe entries (absolute, `..`, `!`, `#`) are ignored. The
+entries are workspace paths and are written anchored at the workspace
+(`/.vault`, `/devbox.json`; `/apps/web/.vault` for a workspace below the
+repository's top level), so a folder of the same name deeper in the
+repository (`infra/.vault/`) is neither hidden from git nor reported as
+tracked. An entry starting with `**/` matches at any depth and is written
+as sent. The machine-local script block follows the same rule. `nexus
 shadow <level>` sets the level and applies the block at once. An exclude
 does not untrack files already in git: Nexus never untracks them itself
 and prints a hint per path instead:

@@ -553,6 +553,51 @@ pub fn valid_exclude_path(path: &str) -> bool {
         && !(p.len() > 1 && p.as_bytes()[1] == b':')
 }
 
+/// The workspace's place in the work tree as an exclude-file prefix: `""`
+/// at the top level, `sub/dir/` below it. `None` when it cannot be told or
+/// would need escaping (glob characters, spaces, `\\`): entries are then
+/// written as sent.
+fn workspace_prefix(repo: &Repo, workspace: &Path) -> Option<String> {
+    let rel = fs::canonicalize(workspace)
+        .ok()?
+        .strip_prefix(fs::canonicalize(&repo.work_tree).ok()?)
+        .ok()?
+        .to_str()?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    if rel
+        .chars()
+        .any(|c| matches!(c, '*' | '?' | '[' | ']' | '\\' | '!' | '#') || c.is_whitespace())
+    {
+        return None;
+    }
+    Some(if rel.is_empty() {
+        rel
+    } else {
+        format!("{rel}/")
+    })
+}
+
+/// A workspace path as written to the exclude file: anchored at the
+/// workspace, so `.vault` hides `<workspace>/.vault` and not `infra/.vault`
+/// (git matches a pattern without a `/` at any depth). An entry starting
+/// with `**/` matches at any depth on purpose and stays as sent.
+fn anchor_entry(entry: &str, prefix: Option<&str>) -> String {
+    match prefix {
+        Some(prefix) if !entry.starts_with("**/") => format!("/{prefix}{entry}"),
+        _ => entry.to_string(),
+    }
+}
+
+/// The workspace path an exclude-file entry stands for; entries written
+/// before anchoring are returned unchanged.
+fn unanchor_entry(entry: &str, prefix: Option<&str>) -> String {
+    match (entry.strip_prefix('/'), prefix) {
+        (Some(rest), Some(prefix)) => rest.strip_prefix(prefix).unwrap_or(rest).to_string(),
+        (Some(rest), None) => rest.to_string(),
+        (None, _) => entry.to_string(),
+    }
+}
+
 /// Entries of a marker-delimited block.
 fn block_entries(content: &str, marker_start: &str, marker_end: &str) -> Vec<String> {
     let mut inside = false;
@@ -595,8 +640,12 @@ pub fn apply_server_excludes(workspace: &Path, paths: &[String]) -> ServerExclud
 pub fn apply_local_script_excludes(workspace: &Path, paths: &[String]) -> ServerExcludeReport {
     let mut keep = paths.to_vec();
     if let Ok(Some(repo)) = repo_at(workspace) {
+        let prefix = workspace_prefix(&repo, workspace);
         if let Ok(text) = read_exclude(&repo.exclude) {
-            for p in block_entries(&text, LOCAL_MARKER_START, LOCAL_MARKER_END) {
+            for p in block_entries(&text, LOCAL_MARKER_START, LOCAL_MARKER_END)
+                .iter()
+                .map(|e| unanchor_entry(e, prefix.as_deref()))
+            {
                 // Only a file known to be gone loses its rule; one that
                 // cannot be checked (permissions) keeps it.
                 let gone = !valid_exclude_path(&p)
@@ -645,7 +694,13 @@ fn apply_exclude_block(
             return report;
         }
     };
-    let previous = block_entries(&existing, marker_start, marker_end);
+    // Entries are workspace paths; the file holds them anchored.
+    let prefix = workspace_prefix(&repo, workspace);
+    let anchor = |p: &str| anchor_entry(p, prefix.as_deref());
+    let previous: Vec<String> = block_entries(&existing, marker_start, marker_end)
+        .iter()
+        .map(|e| unanchor_entry(e, prefix.as_deref()))
+        .collect();
     let outside = remove_block(&existing, marker_start, marker_end);
 
     let mut valid: Vec<String> = Vec::new();
@@ -659,7 +714,12 @@ fn apply_exclude_block(
     }
     let wanted: Vec<String> = valid
         .iter()
-        .filter(|p| !dedupe || !outside.lines().any(|l| l.trim() == p.as_str()))
+        .filter(|p| {
+            !dedupe
+                || !outside
+                    .lines()
+                    .any(|l| l.trim() == p.as_str() || l.trim() == anchor(p))
+        })
         .cloned()
         .collect();
 
@@ -682,7 +742,7 @@ fn apply_exclude_block(
         content.push_str(marker_start);
         content.push('\n');
         for p in &wanted {
-            content.push_str(p);
+            content.push_str(&anchor(p));
             content.push('\n');
         }
         content.push_str(marker_end);
@@ -705,7 +765,7 @@ fn apply_exclude_block(
 
     report.tracked = valid
         .iter()
-        .filter(|p| is_pattern_tracked(&repo.work_tree, p))
+        .filter(|p| is_pattern_tracked(&repo.work_tree, &anchor(p)))
         .cloned()
         .collect();
     report.entries = valid;
@@ -766,20 +826,27 @@ pub fn tracked_excluded(workspace: &Path) -> Vec<String> {
     let Ok(Some(repo)) = repo_at(workspace) else {
         return Vec::new();
     };
+    let prefix = workspace_prefix(&repo, workspace);
     server_exclude_entries(workspace)
         .into_iter()
-        .filter(|p| is_pattern_tracked(&repo.work_tree, p))
+        .filter(|p| is_pattern_tracked(&repo.work_tree, &anchor_entry(p, prefix.as_deref())))
         .collect()
 }
 
 /// The server exclude block's entries for the repository containing
-/// `workspace` (for `nexus shadow status`).
+/// `workspace` (for `nexus shadow status`), as workspace paths.
 pub fn server_exclude_entries(workspace: &Path) -> Vec<String> {
-    repo_at(workspace)
-        .ok()
-        .flatten()
-        .and_then(|r| read_exclude(&r.exclude).ok())
-        .map(|c| block_entries(&c, SERVER_MARKER_START, SERVER_MARKER_END))
+    let Some(repo) = repo_at(workspace).ok().flatten() else {
+        return Vec::new();
+    };
+    let prefix = workspace_prefix(&repo, workspace);
+    read_exclude(&repo.exclude)
+        .map(|c| {
+            block_entries(&c, SERVER_MARKER_START, SERVER_MARKER_END)
+                .iter()
+                .map(|e| unanchor_entry(e, prefix.as_deref()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -2503,14 +2570,20 @@ mod tests {
         apply_local_script_excludes(&dir, &[]);
         apply_local_script_excludes(&dir, &[]);
         assert_eq!(
-            block_entries(&exclude_of(&dir), LOCAL_MARKER_START, LOCAL_MARKER_END),
+            block_entries(&exclude_of(&dir), LOCAL_MARKER_START, LOCAL_MARKER_END)
+                .iter()
+                .map(|e| unanchor_entry(e, Some("")))
+                .collect::<Vec<_>>(),
             both.to_vec()
         );
         // Once a file is gone, its rule goes with the next update.
         fs::remove_file(dir.join("scripts/local/a.sh")).unwrap();
         apply_local_script_excludes(&dir, &[]);
         assert_eq!(
-            block_entries(&exclude_of(&dir), LOCAL_MARKER_START, LOCAL_MARKER_END),
+            block_entries(&exclude_of(&dir), LOCAL_MARKER_START, LOCAL_MARKER_END)
+                .iter()
+                .map(|e| unanchor_entry(e, Some("")))
+                .collect::<Vec<_>>(),
             vec!["scripts/local/b.sh"]
         );
         // A file that cannot be checked keeps its rule.
@@ -2524,7 +2597,10 @@ mod tests {
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
             if unreadable {
                 assert_eq!(
-                    block_entries(&exclude_of(&dir), LOCAL_MARKER_START, LOCAL_MARKER_END),
+                    block_entries(&exclude_of(&dir), LOCAL_MARKER_START, LOCAL_MARKER_END)
+                        .iter()
+                        .map(|e| unanchor_entry(e, Some("")))
+                        .collect::<Vec<_>>(),
                     vec!["scripts/local/b.sh"]
                 );
             }
@@ -2600,6 +2676,75 @@ mod tests {
         // nexus status reads the same list back from the exclude block.
         assert_eq!(tracked_excluded(&dir), vec!["AGENTS.md", ".claude/"]);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_server_excludes_are_anchored_at_the_workspace() {
+        let dir = git_repo("anchored");
+        // A tracked folder of the same name deeper in the repository.
+        fs::create_dir_all(dir.join("infra/.vault")).unwrap();
+        fs::write(dir.join("infra/.vault/README"), "keep\n").unwrap();
+        git(&dir, &["add", "infra/.vault/README"]);
+
+        let paths: Vec<String> = [".vault", "**/.cache/", "scripts/devbox/"]
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        let report = apply_server_excludes(&dir, &paths);
+        assert!(report.tracked.is_empty(), "{:?}", report.tracked);
+        let content = exclude_of(&dir);
+        assert!(content.lines().any(|l| l == "/.vault"), "{content}");
+        assert!(
+            content.lines().any(|l| l == "/scripts/devbox/"),
+            "{content}"
+        );
+        // An any-depth entry stays as sent.
+        assert!(content.lines().any(|l| l == "**/.cache/"), "{content}");
+        assert_eq!(server_exclude_entries(&dir), paths);
+        assert!(tracked_excluded(&dir).is_empty());
+        // A new file in the deeper folder is not ignored.
+        fs::write(dir.join("infra/.vault/new"), "x\n").unwrap();
+        let ignored = std::process::Command::new("git")
+            .args(["check-ignore", "-q", "infra/.vault/new"])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(!ignored.success());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_older_unanchored_block_is_rewritten_without_a_change_report() {
+        let dir = git_repo("legacy-block");
+        fs::create_dir_all(dir.join(".git/info")).unwrap();
+        fs::write(
+            dir.join(".git/info/exclude"),
+            format!("{SERVER_MARKER_START}\n.vault\ndevbox.json\n{SERVER_MARKER_END}\n"),
+        )
+        .unwrap();
+        let paths: Vec<String> = [".vault", "devbox.json"]
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        let report = apply_server_excludes(&dir, &paths);
+        assert!(report.added.is_empty() && report.removed.is_empty());
+        assert_eq!(
+            exclude_of(&dir),
+            format!("{SERVER_MARKER_START}\n/.vault\n/devbox.json\n{SERVER_MARKER_END}\n")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_server_excludes_of_a_workspace_below_the_top_level() {
+        let dir = git_repo("nested-ws");
+        let ws = dir.join("apps/web");
+        fs::create_dir_all(&ws).unwrap();
+        apply_server_excludes(&ws, &[".vault".to_string()]);
+        assert!(exclude_of(&dir).lines().any(|l| l == "/apps/web/.vault"));
+        assert_eq!(server_exclude_entries(&ws), vec![".vault"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
