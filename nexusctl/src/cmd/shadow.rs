@@ -553,28 +553,14 @@ pub fn valid_exclude_path(path: &str) -> bool {
         && !(p.len() > 1 && p.as_bytes()[1] == b':')
 }
 
-/// The workspace's place in the work tree as an exclude-file prefix: `""`
-/// at the top level, `sub/dir/` below it. `None` when it cannot be told or
-/// would need escaping (glob characters, spaces, `\\`): entries are then
-/// written as sent.
+/// `Some("")` when `workspace` is the top level of its work tree: its
+/// exclude entries are then written anchored. A workspace below the top
+/// level (or one whose place cannot be told) gets `None`: the managed
+/// blocks are shared by the whole repository, so its entries stay as sent
+/// and keep covering every workspace in it.
 fn workspace_prefix(repo: &Repo, workspace: &Path) -> Option<String> {
-    let rel = fs::canonicalize(workspace)
-        .ok()?
-        .strip_prefix(fs::canonicalize(&repo.work_tree).ok()?)
-        .ok()?
-        .to_str()?
-        .replace(std::path::MAIN_SEPARATOR, "/");
-    if rel
-        .chars()
-        .any(|c| matches!(c, '*' | '?' | '[' | ']' | '\\' | '!' | '#') || c.is_whitespace())
-    {
-        return None;
-    }
-    Some(if rel.is_empty() {
-        rel
-    } else {
-        format!("{rel}/")
-    })
+    let at_top = fs::canonicalize(workspace).ok()? == fs::canonicalize(&repo.work_tree).ok()?;
+    at_top.then(String::new)
 }
 
 /// A workspace path as written to the exclude file: anchored at the
@@ -1853,7 +1839,14 @@ pub fn untrack_server_paths(workspace: &Path, entries: &[String]) -> anyhow::Res
     let Some(repo) = repo_at(workspace)? else {
         return Ok(());
     };
-    let patterns: Vec<&str> = entries.iter().map(String::as_str).collect();
+    // The same patterns the exclude block holds: an anchored entry does not
+    // select a same-named file deeper in the repository.
+    let prefix = workspace_prefix(&repo, workspace);
+    let anchored: Vec<String> = entries
+        .iter()
+        .map(|e| anchor_entry(e, prefix.as_deref()))
+        .collect();
+    let patterns: Vec<&str> = anchored.iter().map(String::as_str).collect();
     finish_untrack(&untrack_patterns(&repo.work_tree, &patterns, true)?)
 }
 
@@ -2716,6 +2709,21 @@ mod tests {
     }
 
     #[test]
+    fn test_untrack_server_paths_leaves_same_named_nested_files() {
+        let dir = git_repo("untrack-anchored");
+        for f in [".claude/settings.json", "sub/.claude/settings.json"] {
+            fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            fs::write(dir.join(f), "{}\n").unwrap();
+        }
+        git(&dir, &["add", "."]);
+        let entries = vec![".claude/".to_string()];
+        apply_server_excludes(&dir, &entries);
+        untrack_server_paths(&dir, &entries).unwrap();
+        assert_eq!(index(&dir), vec!["sub/.claude/settings.json"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_older_unanchored_block_is_rewritten_without_a_change_report() {
         let dir = git_repo("legacy-block");
         fs::create_dir_all(dir.join(".git/info")).unwrap();
@@ -2743,7 +2751,8 @@ mod tests {
         let ws = dir.join("apps/web");
         fs::create_dir_all(&ws).unwrap();
         apply_server_excludes(&ws, &[".vault".to_string()]);
-        assert!(exclude_of(&dir).lines().any(|l| l == "/apps/web/.vault"));
+        // The block is shared by the repository: written as sent.
+        assert!(exclude_of(&dir).lines().any(|l| l == ".vault"));
         assert_eq!(server_exclude_entries(&ws), vec![".vault"]);
         let _ = fs::remove_dir_all(&dir);
     }
