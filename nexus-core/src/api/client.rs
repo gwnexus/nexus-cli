@@ -20,7 +20,7 @@ use crate::api::types::{
     RunnerListResponse, RunnerRegisterRequest, RunnerRegisterResponse, SettingsPatchOutcome,
     SkillExportResponse, SkillListResponse, SyncCheckResponse, SyncFileHash, SyncResponse,
     SyncStatusResponse, TaskListResponse, WorkspaceExportResponse, WorkspaceForkExportResponse,
-    WorkspaceForksResponse, WorkspacePushResponse,
+    WorkspaceForksResponse, WorkspacePushBase, WorkspacePushOutcome,
 };
 use crate::Error;
 
@@ -874,19 +874,7 @@ impl NexusClient {
         let status = resp.status();
 
         if status.is_success() {
-            if resp
-                .content_length()
-                .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
-            {
-                return Err(response_too_large());
-            }
-            let mut body = Vec::new();
-            while let Some(chunk) = resp.chunk().await? {
-                body.extend_from_slice(&chunk);
-                if body.len() > MAX_RESPONSE_BYTES {
-                    return Err(response_too_large());
-                }
-            }
+            let body = read_bounded_body(&mut resp).await?;
             let bytes: &[u8] = if body.is_empty() && empty_as_null {
                 b"null"
             } else {
@@ -915,27 +903,60 @@ impl NexusClient {
     }
 
     /// Push workspace changes (devbox.json + scripts) as a new fork.
+    ///
+    /// With `base` (the fork of the last pull) the backend refuses the push
+    /// when the active fork changed since; that refusal is returned as
+    /// [`WorkspacePushOutcome::ForkChanged`]. `force` skips the check.
     pub async fn workspace_push(
         &self,
         project_id: &str,
         devbox_json: Option<serde_json::Value>,
         script_files: Option<std::collections::HashMap<String, String>>,
         fork_name: Option<&str>,
-    ) -> Result<WorkspacePushResponse, Error> {
-        let mut payload = json!({
-            "action": "ws_push",
-            "project_id": project_id,
-        });
-        if let Some(dj) = devbox_json {
-            payload["devbox_json"] = dj;
+        base: Option<&WorkspacePushBase>,
+        force: bool,
+    ) -> Result<WorkspacePushOutcome, Error> {
+        let payload = workspace_push_payload(
+            project_id,
+            devbox_json,
+            script_files,
+            fork_name,
+            base,
+            force,
+        );
+        let url = format!("{}/api/mcp/agent-files", self.base_url);
+        debug!("POST {}", url);
+        let mut req = self.client.post(&url).json(&payload);
+        if let Some(ref token) = self.token {
+            req = req.bearer_auth(token);
         }
-        if let Some(sf) = script_files {
-            payload["script_files"] = serde_json::to_value(sf).unwrap_or_default();
+        if let Some(ref mid) = self.machine_id {
+            req = req.header("X-Nexus-Machine-Id", mid);
         }
-        if let Some(name) = fork_name {
-            payload["fork_name"] = serde_json::Value::String(name.to_string());
+        let resp = req.send().await?;
+        if resp.status() != StatusCode::CONFLICT {
+            return self
+                .handle_response(resp)
+                .await
+                .map(|r| WorkspacePushOutcome::Pushed(Box::new(r)));
         }
-        self.post("/api/mcp/agent-files", &payload).await
+        let mut resp = resp;
+        let body = read_bounded_body(&mut resp).await?;
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        let error = value
+            .get("error")
+            .and_then(|e| e.as_str())
+            .unwrap_or("HTTP 409")
+            .to_string();
+        if value.get("code").and_then(|c| c.as_str()) == Some("workspace_fork_changed") {
+            return Ok(WorkspacePushOutcome::ForkChanged {
+                error,
+                active: value
+                    .get("active")
+                    .and_then(|a| serde_json::from_value(a.clone()).ok()),
+            });
+        }
+        Err(Error::Conflict(error))
     }
 
     /// Compare local file hashes against server-side content hashes.
@@ -1016,5 +1037,76 @@ impl NexusClient {
         };
         let tokens: Vec<InferenceTokenInfo> = serde_json::from_value(tokens_value)?;
         Ok(tokens)
+    }
+}
+
+/// A response body, refused once it exceeds [`MAX_RESPONSE_BYTES`].
+async fn read_bounded_body(resp: &mut reqwest::Response) -> Result<Vec<u8>, Error> {
+    if resp
+        .content_length()
+        .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
+    {
+        return Err(response_too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        body.extend_from_slice(&chunk);
+        if body.len() > MAX_RESPONSE_BYTES {
+            return Err(response_too_large());
+        }
+    }
+    Ok(body)
+}
+
+/// The `ws_push` request body. Base and force are only sent when set, so
+/// a push without them is the request older backends know.
+fn workspace_push_payload(
+    project_id: &str,
+    devbox_json: Option<serde_json::Value>,
+    script_files: Option<std::collections::HashMap<String, String>>,
+    fork_name: Option<&str>,
+    base: Option<&WorkspacePushBase>,
+    force: bool,
+) -> serde_json::Value {
+    let mut payload = json!({
+        "action": "ws_push",
+        "project_id": project_id,
+    });
+    if let Some(dj) = devbox_json {
+        payload["devbox_json"] = dj;
+    }
+    if let Some(sf) = script_files {
+        payload["script_files"] = serde_json::to_value(sf).unwrap_or_default();
+    }
+    if let Some(name) = fork_name {
+        payload["fork_name"] = serde_json::Value::String(name.to_string());
+    }
+    if let Some(base) = base {
+        payload["base_fork_id"] = serde_json::Value::String(base.fork_id.clone());
+        payload["base_revision"] = serde_json::Value::String(base.revision.clone());
+    }
+    if force {
+        payload["force"] = serde_json::Value::Bool(true);
+    }
+    payload
+}
+
+#[cfg(test)]
+mod workspace_push_tests {
+    use super::*;
+
+    #[test]
+    fn test_push_payload_sends_base_and_force_only_when_set() {
+        let plain = workspace_push_payload("p", None, None, None, None, false);
+        assert!(plain.get("base_fork_id").is_none() && plain.get("force").is_none());
+        let base = WorkspacePushBase {
+            fork_id: "f".into(),
+            revision: "r".into(),
+        };
+        let full = workspace_push_payload("p", None, None, Some("n"), Some(&base), true);
+        assert_eq!(full["base_fork_id"], "f");
+        assert_eq!(full["base_revision"], "r");
+        assert_eq!(full["force"], true);
+        assert_eq!(full["fork_name"], "n");
     }
 }

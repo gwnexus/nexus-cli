@@ -591,6 +591,12 @@ pub async fn run(
                             ws_written
                         );
                     }
+                    super::fork_base::record_or_warn(
+                        &target,
+                        pid,
+                        export.fork_id.as_deref(),
+                        export.fork_revision.as_deref(),
+                    );
                 }
                 Err(e) => {
                     let msg = format!("{}", e);

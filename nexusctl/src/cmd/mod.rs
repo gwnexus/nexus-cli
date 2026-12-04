@@ -19,6 +19,7 @@ mod dispatch_status;
 pub(crate) mod display;
 mod doctor;
 mod env_cmd;
+mod fork_base;
 pub(crate) mod gh_account;
 pub(crate) mod git;
 pub(crate) mod githooks;
@@ -648,6 +649,8 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
                         None,
                         false,
                         false,
+                        false,
+                        cli.yes,
                     )
                     .await?;
                 }
@@ -787,6 +790,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             dry_run,
             workspace: _,
             adopt_local,
+            force,
         } => {
             let config = nexus_core::config::Config::load_effective(None)?;
             let api_url = cli.resolve_api_url(&config);
@@ -797,6 +801,8 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
                 name.as_deref(),
                 dry_run,
                 adopt_local,
+                force,
+                cli.yes,
             )
             .await?;
         }

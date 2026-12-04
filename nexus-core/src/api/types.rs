@@ -1649,6 +1649,10 @@ pub struct WorkspaceForkExportResponse {
     /// Present in ws_export (MCP) responses
     #[serde(default)]
     pub fork_id: Option<String>,
+    /// Revision of the active fork's content; changes with every edit,
+    /// sync, activation or push. `None` on backends that do not send it.
+    #[serde(default)]
+    pub fork_revision: Option<String>,
     /// Present in ws_export (MCP) responses
     #[serde(default)]
     pub workspace_name: Option<String>,
@@ -1681,6 +1685,45 @@ pub struct WorkspacePushResponse {
     pub previous_fork_id: String,
     pub previous_fork_name: String,
     pub files_pushed: Vec<String>,
+    /// Revision of the new fork; `None` on backends that do not send it.
+    #[serde(default)]
+    pub content_revision: Option<String>,
+    /// The blueprint has an update the fork has not taken over yet.
+    #[serde(default)]
+    pub upstream_changed: bool,
+}
+
+/// The fork a workspace was last synced with, sent with `ws_push` so the
+/// backend refuses the push when the active fork changed since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspacePushBase {
+    pub fork_id: String,
+    pub revision: String,
+}
+
+/// The active fork named by a refused push (409 `workspace_fork_changed`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveWorkspaceFork {
+    #[serde(default)]
+    pub fork_id: Option<String>,
+    #[serde(default)]
+    pub fork_name: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// Set when the active fork itself came from a push.
+    #[serde(default)]
+    pub pushed_at: Option<String>,
+}
+
+/// Outcome of `ws_push`.
+#[derive(Debug, Clone)]
+pub enum WorkspacePushOutcome {
+    Pushed(Box<WorkspacePushResponse>),
+    /// The active fork changed since the base that was sent.
+    ForkChanged {
+        error: String,
+        active: Option<ActiveWorkspaceFork>,
+    },
 }
 
 // ---------------------------------------------------------------------------

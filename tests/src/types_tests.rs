@@ -853,6 +853,9 @@ fn test_workspace_push_response_deserialize() {
     assert_eq!(resp.previous_fork_name, "default");
     assert_eq!(resp.files_pushed.len(), 2);
     assert_eq!(resp.files_pushed[0], "devbox.json");
+    // Older backends send neither revision nor upstream flag.
+    assert_eq!(resp.content_revision, None);
+    assert!(!resp.upstream_changed);
 }
 
 #[test]
@@ -866,6 +869,8 @@ fn test_workspace_push_response_roundtrip() {
         previous_fork_id: "fork-0".to_string(),
         previous_fork_name: "old-fork".to_string(),
         files_pushed: vec!["devbox.json".to_string()],
+        content_revision: Some("rev".to_string()),
+        upstream_changed: true,
     };
 
     let json = serde_json::to_string(&resp).unwrap();
