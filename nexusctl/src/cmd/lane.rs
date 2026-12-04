@@ -195,13 +195,19 @@ fn resolve_base_url(
 }
 
 /// Whether the project token may be sent to `url`: HTTPS, or plain HTTP to
-/// a loopback host (a local gateway).
+/// a loopback host (a local gateway), without credentials, query or
+/// fragment.
 fn gateway_url_allowed(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return false;
     };
     // Credentials in the URL would be printed and logged with it.
     if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    // Endpoint paths are appended to the base URL: a query or fragment
+    // would swallow them.
+    if parsed.query().is_some() || parsed.fragment().is_some() {
         return false;
     }
     match parsed.scheme() {
@@ -214,20 +220,35 @@ fn gateway_url_allowed(url: &str) -> bool {
     }
 }
 
-/// `url` for display: user name and password replaced by `***`.
+/// `url` for display: user name, password, query and fragment replaced by
+/// `***` (any of them may carry a secret).
 fn display_url(url: &str) -> String {
     match reqwest::Url::parse(url) {
-        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
-            let _ = parsed.set_username("***");
-            let _ = parsed.set_password(None);
+        // `user:pw@host` without a scheme parses as an opaque URL whose
+        // "scheme" is the user name: no user info to mask, so hide it all
+        // (also with a query or fragment).
+        Ok(parsed) if parsed.cannot_be_a_base() && url.contains('@') => "<invalid URL>".to_string(),
+        Ok(mut parsed)
+            if !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some() =>
+        {
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                let _ = parsed.set_username("***");
+                let _ = parsed.set_password(None);
+            }
+            if parsed.query().is_some() {
+                parsed.set_query(Some("***"));
+            }
+            if parsed.fragment().is_some() {
+                parsed.set_fragment(Some("***"));
+            }
             parsed.to_string()
         }
-        // `user:pw@host` without a scheme parses as an opaque URL whose
-        // "scheme" is the user name: no user info to mask, so hide it all.
-        Ok(parsed) if parsed.cannot_be_a_base() && url.contains('@') => "<invalid URL>".to_string(),
         Ok(_) => url.to_string(),
         // Unparseable: show it only when it cannot hide credentials.
-        Err(_) if url.contains('@') => "<invalid URL>".to_string(),
+        Err(_) if url.contains(['@', '?', '#']) => "<invalid URL>".to_string(),
         Err(_) => url.to_string(),
     }
 }
@@ -487,6 +508,14 @@ fn write_settings(dir: &Path, env: &serde_json::Value) -> anyhow::Result<Setting
     Ok(guard)
 }
 
+/// What [`lane_for`] found: the lane actors to use, and why a refresh from
+/// the backend failed (the cached actors are kept then).
+#[derive(Debug, Default)]
+struct LaneLookup {
+    cache: Option<LaneCache>,
+    refresh_error: Option<String>,
+}
+
 /// The cached lane actors, refreshed from the backend when the cache is
 /// missing or does not know `slug`.
 async fn lane_for(
@@ -495,7 +524,7 @@ async fn lane_for(
     agentic_root: &str,
     project_id: &str,
     slug: &str,
-) -> Option<LaneCache> {
+) -> LaneLookup {
     // The cache checks run git: off the async worker.
     let (ws, root) = (workspace.to_path_buf(), agentic_root.to_string());
     let cached = tokio::task::spawn_blocking(move || load_cache(&ws, &root))
@@ -507,22 +536,72 @@ async fn lane_for(
         .as_ref()
         .is_some_and(|c| c.actors.iter().any(|a| a.slug == slug))
     {
-        return cached;
+        return LaneLookup {
+            cache: cached,
+            refresh_error: None,
+        };
     }
-    let client = NexusClient::new(api_url, Some(resolve_token()?)).ok()?;
-    let export = client.export_agent_files(project_id).await.ok()?;
+    let failed = |why: String| LaneLookup {
+        cache: cached.clone(),
+        refresh_error: Some(why),
+    };
+    let Some(token) = resolve_token() else {
+        return failed("not logged in; run nexus auth login".to_string());
+    };
+    let client = match NexusClient::new(api_url, Some(token)) {
+        Ok(client) => client,
+        Err(e) => return failed(e.to_string()),
+    };
+    let export = match client.export_agent_files(project_id).await {
+        Ok(export) => export,
+        Err(e) => return failed(e.to_string()),
+    };
     let (ws, root, exp) = (
         workspace.to_path_buf(),
         agentic_root.to_string(),
         export.clone(),
     );
-    let (outcome, loaded) = tokio::task::spawn_blocking(move || {
+    let synced = tokio::task::spawn_blocking(move || {
         let outcome = sync_cache(&ws, &root, &exp);
         (outcome, load_cache(&ws, &root))
     })
-    .await
-    .ok()?;
-    after_sync(&outcome, loaded, &export, project_id).or(cached)
+    .await;
+    // The export answered: it decides, also when it has no lane actors.
+    let cache = match synced {
+        Ok((outcome, loaded)) => after_sync(&outcome, loaded, &export, project_id),
+        Err(_) => cache_from_export(&export),
+    };
+    LaneLookup {
+        cache,
+        refresh_error: None,
+    }
+}
+
+/// Why `slug` cannot be started: unknown to a successful lookup, or not in
+/// the cache while the backend could not be asked.
+fn unknown_actor(slug: &str, known: &[&str], refresh_error: Option<&str>) -> String {
+    let listed = |prefix: &str| {
+        if known.is_empty() {
+            String::new()
+        } else {
+            format!(" ({prefix}{})", known.join(", "))
+        }
+    };
+    match refresh_error {
+        Some(why) => format!(
+            "'{slug}' is not among the cached local-lane actors{} and the backend \
+             could not be asked ({why}); run nexus pull once it is reachable",
+            listed("cached: ")
+        ),
+        None if known.is_empty() => format!(
+            "'{slug}' is not a local-lane actor of this project \
+             (the project has none; run nexus pull after assigning one)"
+        ),
+        None => format!(
+            "'{slug}' is not a local-lane actor of this project{}",
+            listed("local-lane actors: ")
+        ),
+    }
 }
 
 /// The cache to use after [`sync_cache`]: the file it wrote or kept, but
@@ -553,19 +632,11 @@ pub async fn run(
     let workspace = std::env::current_dir()?;
     let agentic_root = super::run::resolve_agentic_root(&workspace);
     let project_id = config::resolve_project_id(None, Some(&workspace))?;
-    let cache = lane_for(api_url, &workspace, &agentic_root, &project_id, slug)
-        .await
-        .unwrap_or_default();
+    let lookup = lane_for(api_url, &workspace, &agentic_root, &project_id, slug).await;
+    let cache = lookup.cache.unwrap_or_default();
     let Some(actor) = cache.actors.iter().find(|a| a.slug == slug) else {
         let known: Vec<&str> = cache.actors.iter().map(|a| a.slug.as_str()).collect();
-        anyhow::bail!(
-            "'{slug}' is not a local-lane actor of this project{}",
-            if known.is_empty() {
-                " (the project has none; run nexus pull after assigning one)".to_string()
-            } else {
-                format!(" (local-lane actors: {})", known.join(", "))
-            }
-        );
+        anyhow::bail!(unknown_actor(slug, &known, lookup.refresh_error.as_deref()));
     };
     let env_url = std::env::var(GATEWAY_URL_ENV).ok();
     let Some((base_url, source)) =
@@ -579,7 +650,7 @@ pub async fn run(
     if !gateway_url_allowed(&base_url) {
         anyhow::bail!(
             "refusing to send the project token to {} ({source}): the gateway URL \
-             must use https (http only for localhost) and carry no credentials",
+             must use https (http only for localhost) and carry no credentials, query or fragment",
             display_url(&base_url)
         );
     }
@@ -682,14 +753,211 @@ fn kdl_string(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// A node of a KDL document as far as [`kdl_nodes`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KdlNode {
+    name: String,
+    depth: usize,
+    /// Byte offset of the node name.
+    start: usize,
+    /// Byte offset just past the node (its closing brace, or its last
+    /// token).
+    end: usize,
+    /// Byte offsets of its children block braces.
+    children: Option<(usize, usize)>,
+    /// Whether arguments or properties follow the name.
+    has_entries: bool,
+}
+
+/// The nodes of a KDL document with their depth and byte spans, skipping
+/// comments and strings. `None` for anything it cannot read safely
+/// (slashdash comments, line continuations, unbalanced braces, an
+/// unterminated string or comment): the caller then leaves the layout
+/// alone.
+/// Length of the KDL newline at `i` (CR, LF, CRLF, NEL, FF, LS, PS), 0 if
+/// there is none.
+fn kdl_newline_len(bytes: &[u8], i: usize) -> usize {
+    match bytes.get(i..).unwrap_or_default() {
+        [b'\r', b'\n', ..] => 2,
+        [b'\r' | b'\n' | 0x0C, ..] => 1,
+        [0xC2, 0x85, ..] => 2,
+        [0xE2, 0x80, 0xA8 | 0xA9, ..] => 3,
+        _ => 0,
+    }
+}
+
+fn kdl_nodes(src: &str) -> Option<Vec<KdlNode>> {
+    let bytes = src.as_bytes();
+    let mut nodes: Vec<KdlNode> = Vec::new();
+    // Index into `nodes` of the open node per depth.
+    let mut open: Vec<Option<usize>> = vec![None];
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        let depth = open.len() - 1;
+        match c {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && kdl_newline_len(bytes, i) == 0 {
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                let mut level = 1;
+                i += 2;
+                while level > 0 {
+                    match (bytes.get(i), bytes.get(i + 1)) {
+                        (Some(b'/'), Some(b'*')) => {
+                            level += 1;
+                            i += 2;
+                        }
+                        (Some(b'*'), Some(b'/')) => {
+                            level -= 1;
+                            i += 2;
+                        }
+                        (Some(_), _) => i += 1,
+                        (None, _) => return None,
+                    }
+                }
+                continue;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'-') => return None,
+            b'\\' => return None,
+            _ if kdl_newline_len(bytes, i) > 0 => {
+                open[depth] = None;
+                i += kdl_newline_len(bytes, i);
+                continue;
+            }
+            b';' => {
+                open[depth] = None;
+                i += 1;
+                continue;
+            }
+            b'{' => {
+                let node = open[depth]?;
+                nodes[node].children = Some((i, 0));
+                open.push(None);
+                i += 1;
+                continue;
+            }
+            b'}' => {
+                if depth == 0 {
+                    return None;
+                }
+                open.pop();
+                let parent = open[depth - 1].take()?;
+                let (from, _) = nodes[parent].children?;
+                nodes[parent].children = Some((from, i));
+                nodes[parent].end = i + 1;
+                i += 1;
+                continue;
+            }
+            c if c.is_ascii_whitespace() => {
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        // A token: a string or a bare word.
+        let token_start = i;
+        let raw_hashes = if c == b'r' || c == b'#' {
+            let from = if c == b'r' { i + 1 } else { i };
+            let hashes = bytes[from..].iter().take_while(|b| **b == b'#').count();
+            (bytes.get(from + hashes) == Some(&b'"') && (c == b'r' || hashes > 0))
+                .then_some((from + hashes, hashes))
+        } else {
+            None
+        };
+        if let Some((quote, hashes)) = raw_hashes {
+            let close = format!("\"{}", "#".repeat(hashes));
+            let rest = &src[quote + 1..];
+            i = quote + 1 + rest.find(&close)? + close.len();
+        } else if c == b'"' {
+            if src[i..].starts_with("\"\"\"") {
+                i += 3 + src[i + 3..].find("\"\"\"")? + 3;
+            } else {
+                i += 1;
+                loop {
+                    match bytes.get(i)? {
+                        b'\\' => i += 2,
+                        b'"' => {
+                            i += 1;
+                            break;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+        } else {
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && !matches!(bytes[i], b'{' | b'}' | b';' | b'"')
+                && kdl_newline_len(bytes, i) == 0
+                && !(bytes[i] == b'/' && matches!(bytes.get(i + 1), Some(b'/' | b'*' | b'-')))
+            {
+                i += 1;
+            }
+        }
+        match open[depth] {
+            Some(node) => {
+                nodes[node].has_entries = true;
+                nodes[node].end = i;
+            }
+            None => {
+                open[depth] = Some(nodes.len());
+                nodes.push(KdlNode {
+                    name: src[token_start..i].trim_matches('"').to_string(),
+                    depth,
+                    start: token_start,
+                    end: i,
+                    children: None,
+                    has_entries: false,
+                });
+            }
+        }
+    }
+    (open.len() == 1).then_some(nodes)
+}
+
+/// Layout children that hold panes; wrapped into a tab when the layout has
+/// no explicit tabs.
+const IMPLICIT_TAB_NODES: &[&str] = &["pane", "floating_panes"];
+
+/// Layout children that stay outside the tabs. A layout without tabs that
+/// has any other child is not extended.
+const LAYOUT_LEVEL_NODES: &[&str] = &[
+    "cwd",
+    "default_tab_template",
+    "new_tab_template",
+    "pane_template",
+    "tab_template",
+    "swap_tiled_layout",
+    "swap_floating_layout",
+];
+
 /// The layout with an `actors` tab: one pane per actor running
-/// `nexus actors run <slug>`. `None` when the layout has no closing brace.
+/// `nexus actors run <slug>`. The `layout` node is found by reading the
+/// document, not by its last brace. A layout with explicit tabs gets one
+/// more; one without tabs gets its panes wrapped into a first tab. `None`
+/// when the layout cannot be extended safely (no single `layout` node with
+/// a children block, arguments on the `layout` node, or a document the
+/// reader does not support).
 fn layout_with_actor_panes(
     layout: &str,
     actors: &[ClaudeLaneActor],
     nexus: &str,
 ) -> Option<String> {
-    let end = layout.rfind('}')?;
+    let nodes = kdl_nodes(layout)?;
+    let mut roots = nodes.iter().filter(|n| n.depth == 0 && n.name == "layout");
+    let root = roots.next()?;
+    if roots.next().is_some() || root.has_entries {
+        return None;
+    }
+    let (open, close) = root.children?;
+    let children: Vec<&KdlNode> = nodes
+        .iter()
+        .filter(|n| n.depth == 1 && n.start > open && n.end <= close)
+        .collect();
     let mut tab =
         String::from("    tab name=\"actors\" {\n        pane split_direction=\"vertical\" {\n");
     for a in actors {
@@ -701,8 +969,68 @@ fn layout_with_actor_panes(
         ));
     }
     tab.push_str("        }\n    }\n");
-    let head = layout[..end].trim_end();
-    Some(format!("{head}\n{tab}{}", &layout[end..]))
+
+    // A default tab template applies to every tab, the added one too: it
+    // needs a `children` slot for the tab's panes.
+    let template_without_slot = children
+        .iter()
+        .filter(|n| n.name == "default_tab_template")
+        .any(|t| {
+            !nodes
+                .iter()
+                .any(|n| n.name == "children" && n.depth > 1 && n.start > t.start && n.end <= t.end)
+        });
+    if template_without_slot {
+        return None;
+    }
+    let is_pane = |n: &&KdlNode| IMPLICIT_TAB_NODES.contains(&n.name.as_str());
+    let body = &layout[open + 1..close];
+    let new_body = if children.iter().any(|n| n.name == "tab") {
+        // Zellij rejects tabs next to layout-level panes.
+        if children.iter().any(is_pane) {
+            return None;
+        }
+        format!("{}\n{tab}", body.trim_end())
+    } else {
+        // Implicit single tab: move its panes into an explicit first tab,
+        // templates and other settings stay where they are.
+        let panes: Vec<&&KdlNode> = children
+            .iter()
+            .filter(|n| IMPLICIT_TAB_NODES.contains(&n.name.as_str()))
+            .collect();
+        let supported = children.iter().all(|n| {
+            IMPLICIT_TAB_NODES.contains(&n.name.as_str())
+                || LAYOUT_LEVEL_NODES.contains(&n.name.as_str())
+        });
+        if panes.is_empty() || !supported {
+            return None;
+        }
+        let mut rest = String::new();
+        let mut cursor = open + 1;
+        let mut moved = String::new();
+        for n in &panes {
+            rest.push_str(&layout[cursor..n.start]);
+            moved.push_str("        ");
+            moved.push_str(&layout[n.start..n.end]);
+            moved.push('\n');
+            // A `;` ending the pane goes with it.
+            let after = &layout[n.end..close];
+            let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
+            cursor = if after[spaces..].starts_with(';') {
+                n.end + spaces + 1
+            } else {
+                n.end
+            };
+        }
+        rest.push_str(&layout[cursor..close]);
+        format!("{}\n    tab {{\n{moved}    }}\n{tab}", rest.trim_end())
+    };
+    Some(format!(
+        "{}{{{}{}",
+        &layout[..open],
+        new_body,
+        &layout[close..]
+    ))
 }
 
 /// `nexus run --actor-panes`: point the zellij `--layout` argument at a
@@ -731,7 +1059,9 @@ pub(crate) fn apply_actor_panes(
         .ok()
         .and_then(|l| layout_with_actor_panes(&l, &actors, &nexus))
     else {
-        return Ok(CheckResult::Warn(format!("could not extend {layout_path}")));
+        return Ok(CheckResult::Warn(format!(
+            "could not extend {layout_path} safely; started without the actors tab"
+        )));
     };
     let dir = config::Config::dir()?.join("state").join("layouts");
     fs::create_dir_all(&dir)?;
@@ -822,7 +1152,7 @@ pub(crate) async fn doctor_checks(workspace: &Path) -> Vec<(&'static str, CheckR
             "lane gateway",
             CheckResult::Fail(format!(
                 "{} ({source}): the gateway URL must use https (http only for localhost) \
-                 and carry no credentials",
+                 and carry no credentials, query or fragment",
                 display_url(&base)
             )),
         ));
@@ -1298,6 +1628,176 @@ mod tests {
         // Balanced braces: the tab sits inside the layout node.
         assert_eq!(out.matches('{').count(), out.matches('}').count());
         assert_eq!(layout_with_actor_panes("no braces", &actors, "n"), None);
+    }
+
+    #[test]
+    fn test_layout_extension_reads_the_document() {
+        let actors = [actor("spark-coder", "a")];
+        // A brace in a trailing comment or a string does not move the tab.
+        let layout = "layout {\n    tab name=\"main\" {\n        pane command=\"x\" {\n            args \"}\"\n        }\n    }\n}\n// end }\n";
+        let out = layout_with_actor_panes(layout, &actors, "/bin/nexus").unwrap();
+        let tab = out.find("tab name=\"actors\"").unwrap();
+        assert!(tab < out.find("// end }").unwrap(), "{out}");
+        assert!(kdl_nodes(&out).is_some(), "{out}");
+        // Settings outside the layout node and a block comment with braces.
+        let layout = "session_name \"s\"\n/* { */\nlayout {\n    tab {\n        pane\n    }\n}\nattach_to_session true\n";
+        let out = layout_with_actor_panes(layout, &actors, "/bin/nexus").unwrap();
+        let nodes = kdl_nodes(&out).unwrap();
+        assert!(nodes
+            .iter()
+            .any(|n| n.depth == 1 && n.name == "tab" && out[n.start..n.end].contains("actors")));
+        assert!(out.ends_with("}\nattach_to_session true\n"), "{out}");
+    }
+
+    #[test]
+    fn test_layout_without_tabs_gets_a_first_tab() {
+        let actors = [actor("spark-coder", "a")];
+        let layout = "layout {\n    default_tab_template {\n        children\n    }\n    pane split_direction=\"vertical\" {\n        pane command=\"claude\"\n        pane\n    }\n}\n";
+        let out = layout_with_actor_panes(layout, &actors, "/bin/nexus").unwrap();
+        let nodes = kdl_nodes(&out).unwrap();
+        let top: Vec<&str> = nodes
+            .iter()
+            .filter(|n| n.depth == 1)
+            .map(|n| n.name.as_str())
+            .collect();
+        assert_eq!(top, ["default_tab_template", "tab", "tab"], "{out}");
+        // The panes moved into the first tab, unchanged.
+        let first = nodes
+            .iter()
+            .find(|n| n.depth == 1 && n.name == "tab")
+            .unwrap();
+        assert!(out[first.start..first.end].contains("pane command=\"claude\""));
+        assert!(!out[first.start..first.end].contains("actors"));
+    }
+
+    #[test]
+    fn test_layout_that_cannot_be_extended_safely_is_left_alone() {
+        let actors = [actor("spark-coder", "a")];
+        for layout in [
+            "no braces",
+            "layout split_direction=\"vertical\" {\n    pane\n}\n",
+            "layout {\n    /-pane\n    tab\n}\n",
+            "layout {\n    tab {\n",
+            "layout {\n    pane\n}\nlayout {\n    pane\n}\n",
+            "layout {\n    split_direction \"vertical\"\n    pane\n}\n",
+            "layout {\n    tab \"unterminated\n}\n",
+        ] {
+            assert_eq!(
+                layout_with_actor_panes(layout, &actors, "n"),
+                None,
+                "{layout}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_generated_workspace_layout_is_extended() {
+        let layout = "// comment\nsession_name \"nexus-cli\"\nattach_to_session true\nlayout {\n    default_tab_template {\n        pane size=1 borderless=true {\n            plugin location=\"zellij:tab-bar\"\n        }\n        children\n    }\n    tab name=\"CLAUDE\" focus=true {\n        pane command=\"sh\" name=\"claude\" {\n            args \"-c\" \"claude; zellij kill-session $ZELLIJ_SESSION_NAME\"\n        }\n    }\n}\n";
+        let out =
+            layout_with_actor_panes(layout, &[actor("spark-coder", "a")], "/bin/nexus").unwrap();
+        let top: Vec<String> = kdl_nodes(&out)
+            .unwrap()
+            .into_iter()
+            .filter(|n| n.depth == 1)
+            .map(|n| n.name)
+            .collect();
+        assert_eq!(top, ["default_tab_template", "tab", "tab"]);
+    }
+
+    #[test]
+    fn test_layout_review_cases() {
+        let actors = [actor("spark-coder", "a")];
+        let top = |out: &str| -> Vec<String> {
+            kdl_nodes(out)
+                .unwrap()
+                .into_iter()
+                .filter(|n| n.depth == 1)
+                .map(|n| n.name)
+                .collect()
+        };
+        // A bare CR ends a node: cwd stays at layout level.
+        let out =
+            layout_with_actor_panes("layout {\n    pane\r    cwd \"/work\"\n}\n", &actors, "n")
+                .unwrap();
+        assert_eq!(top(&out), ["cwd", "tab", "tab"], "{out:?}");
+        // Slashdash right after a name is refused.
+        assert_eq!(
+            layout_with_actor_panes(
+                "layout {\n    tab {\n        pane/-{ pane }\n    }\n}\n",
+                &actors,
+                "n"
+            ),
+            None
+        );
+        // Tabs next to layout-level panes are refused.
+        assert_eq!(
+            layout_with_actor_panes("layout {\n    tab\n    pane\n}\n", &actors, "n"),
+            None
+        );
+        // A default tab template without a children slot is refused.
+        assert_eq!(
+            layout_with_actor_panes(
+                "layout {\n    default_tab_template { pane; }\n    pane\n}\n",
+                &actors,
+                "n"
+            ),
+            None
+        );
+        // Semicolons move with their panes.
+        let out = layout_with_actor_panes("layout { pane; pane; }\n", &actors, "n").unwrap();
+        assert!(!out.contains(';'), "{out}");
+        assert_eq!(top(&out), ["tab", "tab"], "{out}");
+    }
+
+    #[test]
+    fn test_display_url_hides_query_and_fragment() {
+        let shown = display_url("https://gw.example/p?key=secret#frag");
+        assert!(
+            !shown.contains("secret") && !shown.contains("frag"),
+            "{shown}"
+        );
+        assert_eq!(display_url("https://gw.example/p"), "https://gw.example/p");
+        // Opaque `user:pw@host` forms stay fully hidden with a query or fragment.
+        for url in [
+            "alice:secret@gw.example.invalid?x=1",
+            "alice:secret@gw.example.invalid#f",
+        ] {
+            assert_eq!(display_url(url), "<invalid URL>", "{url}");
+        }
+    }
+
+    #[test]
+    fn test_gateway_url_rejects_query_and_fragment() {
+        assert!(gateway_url_allowed("https://gw.example/prefix"));
+        assert!(!gateway_url_allowed("https://gw.example?x=1"));
+        assert!(!gateway_url_allowed("https://gw.example/#frag"));
+        assert!(!gateway_url_allowed("https://gw.example/?"));
+    }
+
+    #[test]
+    fn test_unknown_actor_names_a_failed_refresh() {
+        let msg = unknown_actor("planner", &["reviewer"], Some("connection refused"));
+        assert!(msg.contains("cached: reviewer"), "{msg}");
+        assert!(msg.contains("connection refused"), "{msg}");
+        assert!(!msg.contains("has none"), "{msg}");
+        let msg = unknown_actor("planner", &[], Some("timeout"));
+        assert!(!msg.contains("has none"), "{msg}");
+        assert!(unknown_actor("planner", &[], None).contains("has none"));
+        assert!(
+            unknown_actor("planner", &["reviewer"], None).contains("local-lane actors: reviewer")
+        );
+    }
+
+    #[test]
+    fn test_fresh_export_wins_when_the_cache_write_fails() {
+        let e = export(Some(vec![actor("planner", "p")]), None);
+        let stale = LaneCache {
+            project_id: Some("p".into()),
+            base_url: None,
+            actors: vec![actor("reviewer", "r")],
+        };
+        let picked = after_sync(&Err(anyhow::anyhow!("read-only")), Some(stale), &e, "p").unwrap();
+        assert!(picked.actors.iter().any(|a| a.slug == "planner"));
     }
 
     #[test]

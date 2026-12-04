@@ -910,7 +910,11 @@ appears on the command line, and other credentials are removed from the
 process environment. Without a project token it refuses to start, so a
 claude.ai login is never used. `-p "<prompt>"` runs headless; arguments
 after `--` go to `claude`. The gateway URL comes from `--gateway-url`,
-`NEXUS_GATEWAY_URL` or the backend. When a Claude settings file sets a
+`NEXUS_GATEWAY_URL` or the backend; it must use HTTPS (plain HTTP only for
+`localhost`, `127.0.0.1` and `[::1]`) and carry no credentials, query or
+fragment. Messages show such parts as `***`. An actor missing
+from the cached list is looked up in the backend; when the backend cannot
+be reached, the error names that failure and the cached actors. When a Claude settings file sets a
 main-thread `agent`, the lane session starts under a neutral agent instead,
 so that agent's prompt and model do not replace the actor's (pass your own
 `-- --agent <name>` to override).
@@ -930,7 +934,12 @@ disabled because another auth source is set (the lane authenticates with
 the project token on purpose; your claude.ai login is not touched).
 
 `nexus run --actor-panes` opens the Zellij workspace with an extra `actors`
-tab, one pane per lane actor. `nexus doctor claude` checks the lane: the
+tab, one pane per lane actor. The tab is added inside the layout's `layout`
+node (comments and strings are skipped); a layout without tabs gets its
+panes wrapped into a first tab. A layout it cannot extend safely (arguments
+on the `layout` node, other layout-level nodes next to panes, tabs next to
+layout-level panes, a `default_tab_template` without a `children` slot,
+slashdash comments) starts unchanged with a warning. `nexus doctor claude` checks the lane: the
 project token, the gateway's `/health/ready` (a connection error points to
 the WireGuard or LAN route) and whether `/v1/models` lists every actor
 profile.
