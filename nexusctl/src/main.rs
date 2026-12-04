@@ -471,6 +471,14 @@ pub enum Command {
         /// clobber from pulling an older server-side fork.
         #[arg(long)]
         adopt_local: bool,
+
+        /// Replace the active fork even if it changed since the last pull
+        ///
+        /// Pushes even when the fork was edited in the hub or pushed from
+        /// another machine since the last pull. Asks first unless --yes or
+        /// non-interactive.
+        #[arg(long)]
+        force: bool,
     },
 
     /// Save and restore modified content files

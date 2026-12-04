@@ -221,3 +221,166 @@ fn workspace_writers_wait_for_the_workspace_lock() {
     ws.nexus(&api, &["reset", SETUP, "-y"]).assert_ok();
     assert_eq!(ws.read(SETUP), "#!/bin/sh\necho setup\n");
 }
+
+// -- Fork base: a push is checked against the fork of the last pull ---------
+
+const BASE: &str = ".nexus/workspace-base.json";
+
+/// A backend with the push check, pulled.
+fn pulled_with_revision() -> (MockApi, Workspace, Backend) {
+    let backend = Backend {
+        fork: Some(("fork-1", "rev-1")),
+        ..full_backend()
+    };
+    let (api, ws) = setup(&backend);
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    api.clear_requests();
+    (api, ws, backend)
+}
+
+fn pushed_answer(fork_id: &str, revision: &str, upstream_changed: bool) -> serde_json::Value {
+    serde_json::json!({"action": "ws_push", "project_id": PROJECT_ID, "fork_id": fork_id,
+        "fork_name": "pushed", "version": 2, "previous_fork_id": "fork-1",
+        "previous_fork_name": "first", "files_pushed": [],
+        "content_revision": revision, "upstream_changed": upstream_changed})
+}
+
+/// Push after pull: the pulled fork is sent as base, the new fork becomes
+/// the base, so a second push without a pull sends that one.
+#[test]
+fn push_sends_the_pulled_base_and_records_the_new_one() {
+    let (api, ws, mut backend) = pulled_with_revision();
+    assert!(ws.read(BASE).contains("rev-1"));
+    // Kept out of git.
+    assert!(ws.read(".git/info/exclude").contains(BASE));
+
+    api.route(
+        "POST",
+        "/api/mcp/agent-files#ws_push",
+        200,
+        pushed_answer("fork-2", "rev-2", true),
+    );
+    ws.write(SETUP, "#!/bin/sh\necho mine\n");
+    let run = ws.nexus(&api, &["push"]);
+    run.assert_ok();
+    let pushes = api.pushes();
+    assert_eq!(pushes[0]["base_fork_id"], "fork-1");
+    assert_eq!(pushes[0]["base_revision"], "rev-1");
+    assert!(pushes[0].get("force").is_none());
+    assert!(run.all().contains("review it in the hub"), "{}", run.all());
+
+    // The hub now serves the pushed fork; a second push without a pull.
+    backend.fork = Some(("fork-2", "rev-2"));
+    backend.scripts[0].1 = "#!/bin/sh\necho mine\n".into();
+    backend.install(&api);
+    api.route(
+        "POST",
+        "/api/mcp/agent-files#ws_push",
+        200,
+        pushed_answer("fork-3", "rev-3", false),
+    );
+    api.clear_requests();
+    ws.write(SETUP, "#!/bin/sh\necho again\n");
+    ws.nexus(&api, &["push"]).assert_ok();
+    let pushes = api.pushes();
+    assert_eq!(pushes[0]["base_fork_id"], "fork-2");
+    assert_eq!(pushes[0]["base_revision"], "rev-2");
+    assert!(ws.read(BASE).contains("rev-3"));
+}
+
+/// The fork changed since the pull (here: pushed from another machine):
+/// the refusal names the active fork and how it changed, nothing is
+/// retried and the base stays; `--force` replaces it.
+#[test]
+fn push_refused_when_the_fork_changed_and_forced_through() {
+    let (api, ws, _) = pulled_with_revision();
+    api.route(
+        "POST",
+        "/api/mcp/agent-files#ws_push",
+        409,
+        serde_json::json!({"error": "The workspace fork changed since your last nexus pull",
+            "code": "workspace_fork_changed",
+            "active": {"fork_id": "fork-b", "fork_name": "from-b",
+                       "updated_at": "2026-12-04T09:00:00Z",
+                       "pushed_at": "2026-12-04T09:00:00Z"}}),
+    );
+    ws.write(SETUP, "#!/bin/sh\necho mine\n");
+    let run = ws.nexus(&api, &["push"]);
+    assert!(!run.ok, "push went on:\n{}", run.all());
+    let out = run.all();
+    assert!(out.contains("from-b"), "{out}");
+    assert!(out.contains("pushed from another machine"), "{out}");
+    assert!(out.contains("nexus push --force"), "{out}");
+    assert_eq!(api.pushes().len(), 1, "retried");
+    assert!(ws.read(BASE).contains("rev-1"));
+
+    // `--force` (non-interactive here: no prompt) sends the override.
+    api.route(
+        "POST",
+        "/api/mcp/agent-files#ws_push",
+        200,
+        pushed_answer("fork-2", "rev-2", false),
+    );
+    api.clear_requests();
+    ws.nexus(&api, &["push", "--force"]).assert_ok();
+    assert_eq!(api.pushes()[0]["force"], true);
+    assert!(ws.read(BASE).contains("rev-2"));
+}
+
+/// A hub edit after the pull: the refusal says so (no `pushed_at`).
+#[test]
+fn push_refused_after_a_hub_edit_names_the_hub() {
+    let (api, ws, _) = pulled_with_revision();
+    api.route(
+        "POST",
+        "/api/mcp/agent-files#ws_push",
+        409,
+        serde_json::json!({"error": "changed", "code": "workspace_fork_changed",
+            "active": {"fork_id": "fork-1", "fork_name": "first",
+                       "updated_at": "2026-12-04T09:00:00Z", "pushed_at": null}}),
+    );
+    ws.write(SETUP, "#!/bin/sh\necho mine\n");
+    let run = ws.nexus(&api, &["push"]);
+    assert!(!run.ok);
+    assert!(
+        run.all()
+            .contains("changed in the hub at 2026-12-04T09:00:00Z"),
+        "{}",
+        run.all()
+    );
+}
+
+/// A backend without revisions (older hub): no base is recorded or sent,
+/// and the push works as before.
+#[test]
+fn push_without_revisions_sends_no_base() {
+    let (api, ws) = pulled();
+    assert!(!ws.exists(BASE));
+    ws.write(SETUP, "#!/bin/sh\necho mine\n");
+    let run = ws.nexus(&api, &["push"]);
+    run.assert_ok();
+    let pushes = api.pushes();
+    assert!(pushes[0].get("base_fork_id").is_none());
+    assert!(
+        !run.all().contains("No pulled fork recorded"),
+        "{}",
+        run.all()
+    );
+}
+
+/// Pulled by an older nexus (no base recorded) against a hub with the
+/// check: the push goes without a base and says so in one line.
+#[test]
+fn push_without_a_recorded_base_says_so() {
+    let (api, ws, _) = pulled_with_revision();
+    std::fs::remove_file(ws.path(BASE)).unwrap();
+    ws.write(SETUP, "#!/bin/sh\necho mine\n");
+    let run = ws.nexus(&api, &["push"]);
+    run.assert_ok();
+    assert!(api.pushes()[0].get("base_fork_id").is_none());
+    assert!(
+        run.all().contains("No pulled fork recorded"),
+        "{}",
+        run.all()
+    );
+}

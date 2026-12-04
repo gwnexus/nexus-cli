@@ -302,6 +302,9 @@ pub struct Backend {
     pub scripts: Vec<(String, String, bool)>,
     /// Project shadow level (`policy.shadow`); `None` leaves it out.
     pub shadow: Option<&'static str>,
+    /// (fork id, content revision) of the active fork; `None` leaves the
+    /// revision out (a backend without the push check), the fork is `fork-1`.
+    pub fork: Option<(&'static str, &'static str)>,
 }
 
 impl Default for Backend {
@@ -315,6 +318,7 @@ impl Default for Backend {
             devbox_json: None,
             scripts: vec![],
             shadow: None,
+            fork: None,
         }
     }
 }
@@ -420,15 +424,18 @@ impl Backend {
                     .iter()
                     .map(|(p, b, x)| json!({"path": p, "body": b, "executable": x}))
                     .collect();
-                api.route(
-                    "POST",
-                    "/api/mcp/agent-files#ws_export",
-                    200,
-                    json!({"devbox_json": devbox, "scripts": scripts,
-                           "meta": {"fork_id": "fork-1", "version": 1,
-                                    "scripts_path": "scripts/devbox"},
-                           "project_id": PROJECT_ID, "fork_id": "fork-1"}),
-                );
+                let (fork_id, revision) = match self.fork {
+                    Some((id, rev)) => (id, Some(rev)),
+                    None => ("fork-1", None),
+                };
+                let mut export = json!({"devbox_json": devbox, "scripts": scripts,
+                       "meta": {"fork_id": fork_id, "version": 1,
+                                "scripts_path": "scripts/devbox"},
+                       "project_id": PROJECT_ID, "fork_id": fork_id});
+                if let Some(rev) = revision {
+                    export["fork_revision"] = json!(rev);
+                }
+                api.route("POST", "/api/mcp/agent-files#ws_export", 200, export);
             }
             None => api.route(
                 "POST",

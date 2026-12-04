@@ -5,7 +5,7 @@
 
 use crate::cmd::workspace_state::{is_generated_script, is_retired_script};
 use console::style;
-use nexus_core::api::NexusClient;
+use nexus_core::api::{ActiveWorkspaceFork, NexusClient, WorkspacePushOutcome};
 use nexus_core::auth::resolve_token;
 use nexus_core::config;
 use nexus_core::hash::sha256_hex;
@@ -453,12 +453,95 @@ async fn adopt_local_push(
         script_files.as_ref(),
     )?;
 
-    let result = client
-        .workspace_push(project_id, devbox_json, script_files, fork_name)
+    // A bootstrap replaces the fork on purpose: no base is sent.
+    let outcome = client
+        .workspace_push(
+            project_id,
+            devbox_json,
+            script_files,
+            fork_name,
+            None,
+            false,
+        )
         .await?;
+    finish_push(workspace, project_id, outcome)
+}
 
-    print_push_result(&result);
-    Ok(())
+/// Report a push outcome: a new fork becomes the recorded base (so a second
+/// push without a pull in between works); a refused push explains what
+/// changed and how to go on.
+fn finish_push(
+    workspace: &Path,
+    project_id: &str,
+    outcome: WorkspacePushOutcome,
+) -> anyhow::Result<()> {
+    match outcome {
+        WorkspacePushOutcome::Pushed(result) => {
+            print_push_result(&result);
+            super::fork_base::record_or_warn(
+                workspace,
+                project_id,
+                Some(&result.fork_id),
+                result.content_revision.as_deref(),
+            );
+            if result.upstream_changed {
+                println!(
+                    "   {} The blueprint has an update this fork has not taken over yet; review it in the hub (Workspace page, Sync).",
+                    style("i").bold().blue()
+                );
+            }
+            Ok(())
+        }
+        WorkspacePushOutcome::ForkChanged { active, .. } => {
+            anyhow::bail!(fork_changed_message(active.as_ref()))
+        }
+    }
+}
+
+/// The refusal of a push whose base is outdated: which fork is active, how
+/// it changed, and the two ways on.
+fn fork_changed_message(active: Option<&ActiveWorkspaceFork>) -> String {
+    let label = active
+        .and_then(|a| {
+            a.fork_name
+                .clone()
+                .or_else(|| a.fork_id.as_ref().map(|id| format!("id {id}")))
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    let how = match active {
+        Some(ActiveWorkspaceFork {
+            pushed_at: Some(at),
+            ..
+        }) => format!("pushed from another machine at {at}"),
+        Some(ActiveWorkspaceFork {
+            updated_at: Some(at),
+            ..
+        }) => format!("changed in the hub at {at}"),
+        _ => "changed in the hub".to_string(),
+    };
+    format!(
+        "push refused: the workspace fork changed since your last nexus pull; nothing was pushed\n   \
+         active fork: {label} ({how})\n   \
+         run nexus pull to take over the change and push again, or nexus push --force to replace it"
+    )
+}
+
+/// Ask before `--force` replaces the active fork; `--yes` and a
+/// non-interactive run answer yes.
+fn confirm_force(active_fork: Option<&str>, assume_yes: bool) -> bool {
+    use std::io::{IsTerminal, Write};
+    if assume_yes || !std::io::stdin().is_terminal() {
+        return true;
+    }
+    print!(
+        "   {} Replace the active workspace fork{} even if it changed since your last pull? [y/N] ",
+        style("?").bold().cyan(),
+        active_fork.map(|f| format!(" ({f})")).unwrap_or_default()
+    );
+    let _ = std::io::stdout().flush();
+    let ch = console::Term::stdout().read_char().unwrap_or('n');
+    println!("{ch}");
+    ch == 'y' || ch == 'Y'
 }
 
 /// Print the outcome of a successful workspace push.
@@ -489,6 +572,10 @@ fn print_push_result(result: &nexus_core::api::WorkspacePushResponse) {
 /// current fork, so local edits outside the selection stay local.
 ///
 /// `locked`: the caller already holds the workspace lock for this run.
+///
+/// The fork of the last pull (or push) is sent as base, so the backend
+/// refuses the push when the active fork changed since; `force` replaces
+/// it anyway (after a confirmation unless `assume_yes` or non-interactive).
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     api_url: &str,
@@ -499,6 +586,8 @@ pub async fn run(
     include_named: &[String],
     only: Option<&[String]>,
     locked: bool,
+    force: bool,
+    assume_yes: bool,
 ) -> anyhow::Result<()> {
     let workspace = std::env::current_dir()?;
 
@@ -573,6 +662,19 @@ pub async fn run(
         ),
     };
     let exported = export.as_ref().map(exported_paths);
+    // The fork of the last pull, checked by the backend against the active
+    // one. `current`: the active fork's id and revision (no revision: a
+    // backend without the check).
+    let current = export
+        .as_ref()
+        .and_then(|e| Some((e.fork_id.clone()?, e.fork_revision.clone()?)));
+    let base = match super::fork_base::load(&workspace, &project_id) {
+        Ok(base) => base,
+        Err(_) if force => None,
+        Err(e) => anyhow::bail!(
+            "push stopped: {e}; run nexus pull to record the fork again, or nexus push --force (nothing was pushed)"
+        ),
+    };
     // A file that should go into the new fork but cannot be read would be
     // dropped from it silently.
     let blocked: Vec<&String> = unreadable
@@ -745,6 +847,21 @@ pub async fn run(
     }
     println!();
     print_fork_plan(fork_name, active_fork.as_deref());
+    match (&base, &current) {
+        (None, Some(_)) if !force => println!(
+            "   {} No pulled fork recorded (last pull by an older nexus): the push cannot be checked against changes since then; nexus pull first to enable the check.",
+            style("i").bold().blue()
+        ),
+        (Some(b), Some((id, rev)))
+            if dry_run && !force && (&b.fork_id != id || &b.revision != rev) =>
+        {
+            println!(
+                "   {} The workspace fork changed since your last pull: the push will be refused; nexus pull first, or nexus push --force to replace it.",
+                style("!").yellow()
+            )
+        }
+        _ => {}
+    }
 
     if dry_run {
         println!(
@@ -753,6 +870,20 @@ pub async fn run(
         );
         return Ok(());
     }
+    if force && !confirm_force(active_fork.as_deref(), assume_yes) {
+        anyhow::bail!("push cancelled; nothing was pushed");
+    }
+    // The local files that go into the new fork, with the hash of what is
+    // sent: recorded after the push, so the next push (without a pull in
+    // between) does not take the own push for a backend change.
+    let pushed_local: Vec<(String, String)> = changes
+        .iter()
+        .filter(|(change, key)| !matches!(change, Change::Deleted) && !kept.contains_key(key))
+        .filter_map(|(_, key)| {
+            let body = fs::read_to_string(workspace.join(key)).ok()?;
+            Some((key.clone(), sha256_hex(&body)))
+        })
+        .collect();
 
     // Read files and push: only the files Nexus tracks, the same set the
     // comparison above used (untracked local scripts were reported as
@@ -780,12 +911,25 @@ pub async fn run(
         script_files.as_ref(),
     )?;
 
-    let result = client
-        .workspace_push(&project_id, devbox_json, script_files, fork_name)
+    let outcome = client
+        .workspace_push(
+            &project_id,
+            devbox_json,
+            script_files,
+            fork_name,
+            base.as_ref(),
+            force,
+        )
         .await?;
-
-    print_push_result(&result);
-
+    finish_push(&workspace, &project_id, outcome)?;
+    for (key, hash) in &pushed_local {
+        if let Err(e) = super::sync::update_workspace_manifest_after_pull(&workspace, key, hash) {
+            println!(
+                "   {} {key} was pushed, but its record was not saved: {e}; run nexus pull",
+                style("!").yellow()
+            );
+        }
+    }
     Ok(())
 }
 
@@ -943,6 +1087,29 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("not valid JSON"), "{err}");
+    }
+
+    #[test]
+    fn test_fork_changed_message_tells_hub_edit_from_push() {
+        let pushed = ActiveWorkspaceFork {
+            fork_id: Some("f".into()),
+            fork_name: Some("from-b".into()),
+            updated_at: Some("t1".into()),
+            pushed_at: Some("t2".into()),
+        };
+        let msg = fork_changed_message(Some(&pushed));
+        assert!(
+            msg.contains("from-b (pushed from another machine at t2)"),
+            "{msg}"
+        );
+        let edited = ActiveWorkspaceFork {
+            fork_name: None,
+            pushed_at: None,
+            ..pushed
+        };
+        let msg = fork_changed_message(Some(&edited));
+        assert!(msg.contains("id f (changed in the hub at t1)"), "{msg}");
+        assert!(fork_changed_message(None).contains("unknown (changed in the hub)"));
     }
 
     #[test]

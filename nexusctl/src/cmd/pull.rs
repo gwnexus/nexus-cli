@@ -2112,6 +2112,14 @@ pub async fn run_with_root_hook(
                 if let Some(notice) = export.meta.shadow_notice() {
                     println!("   {} {}", style("i").bold().blue(), notice);
                 }
+                // The fork the workspace is now synced with: the base the
+                // next push is checked against.
+                super::fork_base::record_or_warn(
+                    &workspace,
+                    &project_id,
+                    export.fork_id.as_deref(),
+                    export.fork_revision.as_deref(),
+                );
             }
             Err(e) => {
                 let msg = format!("{}", e);
@@ -2120,6 +2128,7 @@ pub async fn run_with_root_hook(
                         "   {} No workspace fork assigned to this project.",
                         style("·").dim()
                     );
+                    super::fork_base::record_or_warn(&workspace, &project_id, None, None);
                     v2_ok = true; // Not an error, just no fork
                 } else {
                     println!(
@@ -2135,6 +2144,8 @@ pub async fn run_with_root_hook(
         if !v2_ok {
             match client.export_workspace(&project_id).await {
                 Ok(ws_export) => {
+                    // The legacy export carries no fork revision.
+                    super::fork_base::record_or_warn(&workspace, &project_id, None, None);
                     // Check if workspace provisioning is explicitly disabled
                     if ws_export.workspace_provisioning_enabled == Some(false) {
                         println!(

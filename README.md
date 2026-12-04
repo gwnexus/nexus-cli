@@ -160,6 +160,7 @@ nexus man --out-dir ~/.local/share/man/man1   # install all pages: man nexus-run
 | `nexus push`    | `--dry-run`      | Show what would be pushed without sending      |
 | `nexus push`    | `--workspace`    | Only push workspace files (default for now)    |
 | `nexus push`    | `--adopt-local`  | Publish local workspace as a new fork without a prior pull |
+| `nexus push`    | `--force`        | Replace the active fork even if it changed since the last pull |
 | `nexus config set` | `--local`     | Write to project-local `.nexus/config.toml` instead of global |
 | `nexus config path` | `--local`   | Print the project-local config path instead of global |
 
@@ -341,6 +342,29 @@ fork name is either auto-generated (`push-2026-08-23T10-30-00`) or set
 via `--name`. The push plan (also with `--dry-run`) names the new fork and
 the fork that gets archived. Previous forks remain accessible in the
 dashboard and can be activated again.
+
+A push does not silently overwrite changes made since your last pull.
+`nexus pull` records the fork it synced with (id and content revision) in
+`.nexus/workspace-base.json` (git-excluded), and `nexus push` sends it. If
+the fork was edited in the hub or replaced by a push from another machine
+in the meantime, the hub refuses the push and nothing is sent; the message
+names the active fork and how it changed:
+
+```
+push refused: the workspace fork changed since your last nexus pull; nothing was pushed
+   active fork: push-2026-12-04T09-00-00 (pushed from another machine at 2026-12-04T09:00:00Z)
+   run nexus pull to take over the change and push again, or nexus push --force to replace it
+```
+
+`nexus push --force` replaces the active fork anyway; it asks first unless
+`--yes` is given or the session is non-interactive. After a successful push
+the new fork becomes the recorded base, and the pushed files are recorded
+as synced, so a second push without a pull in between works. `--dry-run`
+already says when the push would be refused. When nothing is recorded yet
+(last pull by an older `nexus`), the push goes without the check and says
+so in one line; hubs without fork revisions keep the previous behavior.
+When the hub reports a pending blueprint update after a push, `nexus push`
+points to the Workspace page (Sync) to review it.
 
 `nexus push` requires a prior `nexus pull --scope workspace` (it tracks
 which files came from Nexus via `.nexus/sync-manifest.json`, and refuses to
