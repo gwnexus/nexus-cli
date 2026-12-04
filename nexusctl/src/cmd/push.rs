@@ -195,14 +195,22 @@ fn with_kept_fork_files(
 fn read_workspace_files(
     workspace: &Path,
 ) -> (Option<serde_json::Value>, Option<HashMap<String, String>>) {
+    let (devbox_text, script_files) = read_workspace_texts(workspace);
+    (parse_devbox(devbox_text.as_deref()), script_files)
+}
+
+/// `devbox.json` as sent: its text parsed; `None` when missing or invalid.
+fn parse_devbox(text: Option<&str>) -> Option<serde_json::Value> {
+    text.and_then(|s| serde_json::from_str(s).ok())
+}
+
+/// [`read_workspace_files`] with `devbox.json` as read (not yet parsed),
+/// so what is sent and what is recorded come from the same read.
+fn read_workspace_texts(workspace: &Path) -> (Option<String>, Option<HashMap<String, String>>) {
     // Read devbox.json
     let devbox_json = (workspace.join("devbox.json").exists()
         && super::pull::readable_inside(workspace, "devbox.json"))
-    .then(|| {
-        fs::read_to_string(workspace.join("devbox.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-    })
+    .then(|| fs::read_to_string(workspace.join("devbox.json")).ok())
     .flatten();
 
     // Read script files
@@ -873,23 +881,26 @@ pub async fn run(
     if force && !confirm_force(active_fork.as_deref(), assume_yes) {
         anyhow::bail!("push cancelled; no workspace fork was created or replaced");
     }
-    // The local files that go into the new fork, with the hash of what is
-    // sent: recorded after the push, so the next push (without a pull in
-    // between) does not take the own push for a backend change.
+    // Read files and push: only the files Nexus tracks, the same set the
+    // comparison above used (untracked local scripts were reported as
+    // skipped but still uploaded into the fork).
+    let (devbox_text, script_files) = read_workspace_texts(&workspace);
+    // The local files that go into the new fork, hashed from the very text
+    // that is sent: recorded after the push, so the next push (without a
+    // pull in between) does not take the own push for a backend change.
     let pushed_local: Vec<(String, String)> = changes
         .iter()
         .filter(|(change, key)| !matches!(change, Change::Deleted) && !kept.contains_key(key))
         .filter_map(|(_, key)| {
-            let body = fs::read_to_string(workspace.join(key)).ok()?;
-            Some((key.clone(), sha256_hex(&body)))
+            let body = match key.strip_prefix(&format!("{SCRIPTS_DIR}/")) {
+                Some(rel) => script_files.as_ref()?.get(rel)?,
+                None if key == "devbox.json" => devbox_text.as_ref()?,
+                None => return None,
+            };
+            Some((key.clone(), sha256_hex(body)))
         })
         .collect();
-
-    // Read files and push: only the files Nexus tracks, the same set the
-    // comparison above used (untracked local scripts were reported as
-    // skipped but still uploaded into the fork).
-    let (devbox_json, script_files) = read_workspace_files(&workspace);
-    let devbox_json = devbox_json
+    let devbox_json = parse_devbox(devbox_text.as_deref())
         .filter(|_| tracked.contains("devbox.json") && !kept.contains_key("devbox.json"));
     let script_files = script_files
         .map(|files| {

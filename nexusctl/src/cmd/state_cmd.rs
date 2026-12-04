@@ -421,15 +421,14 @@ pub async fn push(
         );
     }
 
-    let conflicts = selected.iter().any(|e| e.state == State::Conflict);
+    // `--force` replaces a changed fork; it never settles a file changed
+    // locally and in the backend, also not next to other changes.
+    if force && selected.iter().any(|e| e.state == State::Conflict) {
+        anyhow::bail!(
+            "push stopped: --force does not apply to files changed locally and in the backend; resolve them first (nexus diff, then edit, nexus reset or nexus pull --force); nothing was pushed"
+        );
+    }
     if agent_files.is_empty() && !workspace_changes {
-        // `--force` replaces a changed fork; it does not settle a file
-        // changed locally and in the backend.
-        if force && conflicts {
-            anyhow::bail!(
-                "push stopped: --force does not apply to files changed locally and in the backend; resolve them first (nexus diff, then edit, nexus reset or nexus pull --force)"
-            );
-        }
         println!("{} Nothing to push.", style("OK").bold().green());
         return Ok(());
     }

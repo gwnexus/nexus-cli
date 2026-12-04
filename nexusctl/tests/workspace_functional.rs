@@ -411,6 +411,16 @@ fn pull_keeping_a_changed_file_keeps_the_base() {
         run.all()
     );
     assert!(api.pushes().is_empty());
+    // Also next to another local change.
+    ws.write(CHECK, "#!/bin/sh\necho local check\n");
+    let run = ws.nexus(&api, &["push", "--force"]);
+    assert!(!run.ok, "{}", run.all());
+    assert!(
+        run.all().contains("--force does not apply"),
+        "{}",
+        run.all()
+    );
+    assert!(api.pushes().is_empty());
 }
 
 /// Without a hub-side change of the edited file, the pull advances the base.

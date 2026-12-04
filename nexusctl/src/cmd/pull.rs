@@ -2116,16 +2116,22 @@ pub async fn run_with_root_hook(
                 // next push is checked against. Not while a file the fork
                 // changed kept its local version: a push would replace
                 // that change without the check.
-                let fork_files: Vec<(&str, &str)> =
-                    std::iter::once(("devbox.json", export.devbox_json.as_str()))
+                let fork_files: Vec<(String, String)> =
+                    std::iter::once(("devbox.json".to_string(), export.devbox_json.clone()))
                         .chain(
                             export
                                 .scripts
                                 .iter()
-                                .map(|s| (s.path.as_str(), s.body.as_str())),
+                                .map(|s| (s.path.clone(), s.body.clone())),
                         )
                         .collect();
-                let diverged = diverged_from_fork(&workspace, &manifest, &fork_files);
+                let diverged = {
+                    let (ws, records) = (workspace.clone(), manifest.clone());
+                    tokio::task::spawn_blocking(move || {
+                        diverged_from_fork(&ws, &records, &fork_files)
+                    })
+                    .await?
+                };
                 if diverged.is_empty() {
                     super::fork_base::record_or_warn(
                         &workspace,
@@ -2544,11 +2550,16 @@ fn is_pull_managed(workspace: &Path, target_path: &str, manifest: &serde_json::V
 fn diverged_from_fork(
     workspace: &Path,
     manifest: &serde_json::Value,
-    files: &[(&str, &str)],
+    files: &[(String, String)],
 ) -> Vec<String> {
     files
         .iter()
         .filter(|(rel, body)| {
+            // A path the pull refuses to write (outside the workspace, into
+            // `.git`, a device) is never read and never took the fork version.
+            if !readable_inside(workspace, rel) {
+                return true;
+            }
             let local = fs::read_to_string(workspace.join(rel)).ok();
             if local.is_some_and(|l| nexus_core::hash::text_equivalent(&l, body)) {
                 return false;
@@ -6067,6 +6078,23 @@ pub fn write_tasks(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn test_diverged_from_fork_never_reads_refused_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        fs::write(ws.join("devbox.json"), "{}\n").unwrap();
+        let manifest = serde_json::json!({});
+        let files = vec![
+            ("devbox.json".to_string(), "{}\n".to_string()),
+            ("../outside.sh".to_string(), "x".to_string()),
+            (".git/config".to_string(), "x".to_string()),
+        ];
+        assert_eq!(
+            diverged_from_fork(ws, &manifest, &files),
+            vec!["../outside.sh", ".git/config"]
+        );
+    }
     use super::*;
 
     #[cfg(unix)]
