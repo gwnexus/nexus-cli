@@ -116,7 +116,7 @@ impl CcxLock {
         &self,
         current: Option<&ClaudeSettingsSpec>,
     ) -> Option<ClaudeSettingsSpec> {
-        let managed = |key: &String| current.is_some_and(|c| c.managed_keys.contains(key));
+        let managed = |key: &String| sends_key(current, key);
         let legacy = self.legacy_settings().map(|l| spec_keys(l, |k| managed(k)));
         union_specs(self.settings_owned.as_ref(), legacy.as_ref())
     }
@@ -128,11 +128,18 @@ impl CcxLock {
         &self,
         current: Option<&ClaudeSettingsSpec>,
     ) -> Option<ClaudeSettingsSpec> {
-        let managed = |key: &String| current.is_some_and(|c| c.managed_keys.contains(key));
+        let managed = |key: &String| sends_key(current, key);
         self.legacy_settings()
             .map(|l| spec_keys(l, |k| !managed(k)))
             .filter(|s| !s.managed_keys.is_empty())
     }
+}
+
+/// Whether `current` manages `key` and sends a value for it: only then can
+/// a pull compare older entries with it. A managed key without a value
+/// keeps its older record.
+fn sends_key(current: Option<&ClaudeSettingsSpec>, key: &str) -> bool {
+    current.is_some_and(|c| c.managed_keys.iter().any(|k| k == key) && c.value(key).is_some())
 }
 
 /// The keys of `spec` that `keep` selects, with their values.

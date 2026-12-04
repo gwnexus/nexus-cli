@@ -279,6 +279,7 @@ nexus push .nexus/AGENTS.md         # push one content file
 nexus push                          # push all modified content
 nexus reset .claude/rules/10.md     # restore one file (content: backend, projection: desired)
 nexus env set claude.hud minimal --pull   # change the setting a projection comes from
+nexus env set claude.env-read deny --pull # forbid agents to read .env files (default: allow)
 nexus env set                             # or pick the setting and value interactively
 ```
 

@@ -3151,6 +3151,18 @@ mod tests {
         let legacy = lock.settings_legacy.clone().unwrap();
         assert_eq!(legacy.managed_keys, vec!["enabledPlugins".to_string()]);
 
+        // A managed key without a value keeps its older record.
+        let lock = ccx::load_lock(&dir, ".nexus").unwrap();
+        let no_value = sample_ccx_spec(&["enabledPlugins"], &[]);
+        assert_eq!(
+            lock.legacy_after_pull(Some(&no_value))
+                .map(|l| l.managed_keys),
+            Some(vec!["enabledPlugins".to_string()])
+        );
+        assert!(lock
+            .settings_for_pull(Some(&no_value))
+            .is_none_or(|s| !s.managed_keys.contains(&"enabledPlugins".to_string())));
+
         // A rule the operator adds afterwards is theirs.
         let mut settings = settings;
         settings["permissions"]["deny"] = serde_json::json!(["Bash(rm:*)", "Read(./.env)"]);
