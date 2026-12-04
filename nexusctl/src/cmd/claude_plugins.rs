@@ -13,7 +13,10 @@
 //!    project`) or refreshes an already registered one;
 //! 3. runs `claude plugin install <id> --scope project --json` per missing
 //!    plugin -- never with `--yes` / `--accept-command`: a plugin that
-//!    declares an install command needs a person to confirm it;
+//!    declares an install command needs a person to confirm it. A Claude
+//!    Code too old for the `--json` flags is reported instead, and a
+//!    declared marketplace is never used while its registration (source
+//!    and ref) cannot be listed;
 //! 4. updates a managed plugin installed at project scope for this
 //!    workspace when the registered marketplace checkout offers a newer
 //!    version (`claude plugin update <id> --scope project --json`) and the
@@ -50,6 +53,20 @@ pub const SKIP_ENV: &str = "NEXUS_SKIP_PLUGIN_SYNC";
 /// can take a while; Claude Code's own clone timeout is 120 s).
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(180);
 
+/// The first Claude Code versions that accept `--json` on `plugin install`
+/// and on `plugin marketplace add` (Claude Code CLI reference). Older ones
+/// inside the supported range get a clear reason instead of a failed call.
+const MIN_PLUGIN_INSTALL_JSON: &str = "2.1.268";
+const MIN_MARKETPLACE_ADD_JSON: &str = "2.1.287";
+
+/// Why `version` cannot run a command that needs `min`; `None` when it can
+/// or the version is unknown (the call then reports its own failure).
+fn needs_newer_claude(version: Option<&str>, min: &str) -> Option<String> {
+    let have = version?;
+    (super::claude_cmd::version_satisfies(have, &format!(">={min}")) == Some(false))
+        .then(|| format!("needs Claude Code {min} or later ({have} installed); update Claude Code"))
+}
+
 /// Result of one `claude` invocation.
 #[derive(Debug, Clone, Default)]
 pub struct CliOutput {
@@ -70,6 +87,11 @@ pub trait ClaudeCli {
     fn known_marketplaces(&self) -> Option<serde_json::Value> {
         None
     }
+
+    /// The Claude Code version (`claude --version`), `None` when unknown.
+    fn version(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The real `claude` binary, run in `workspace` with stdin closed (so a
@@ -79,6 +101,11 @@ pub struct SystemClaude {
 }
 
 impl ClaudeCli for SystemClaude {
+    fn version(&self) -> Option<String> {
+        let out = self.run(&["--version"]).ok().filter(|o| o.success)?;
+        super::claude_cmd::version_from_output(&out.stdout)
+    }
+
     fn known_marketplaces(&self) -> Option<serde_json::Value> {
         let config = std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|d| !d.is_empty())
@@ -381,11 +408,15 @@ pub fn is_present(installed: &[InstalledPlugin], id: &str, workspace: &Path) -> 
 }
 
 /// The scope `id` is installed at for `workspace`, for `nexus status`.
+/// Same identity check as [`is_present`]: an exact id first, then a
+/// legacy entry without marketplace.
 pub fn present_scope(installed: &[InstalledPlugin], id: &str, workspace: &Path) -> Option<String> {
+    let usable = |p: &&InstalledPlugin| is_present(std::slice::from_ref(*p), id, workspace);
     installed
         .iter()
         .filter(|p| p.id == id)
-        .find(|p| is_present(std::slice::from_ref(*p), id, workspace))
+        .find(usable)
+        .or_else(|| installed.iter().filter(|p| p.id != id).find(usable))
         .map(|p| p.scope.clone().unwrap_or_else(|| "unknown".to_string()))
 }
 
@@ -915,9 +946,30 @@ pub fn sync_with(
     let declared = declared_marketplaces(spec);
     let needed: BTreeSet<&str> = missing.iter().filter_map(|id| marketplace_of(id)).collect();
     let mut failed_marketplaces: BTreeMap<String, String> = BTreeMap::new();
+    // Asked once, only when something has to be added or installed.
+    let version = if missing.is_empty() {
+        None
+    } else {
+        cli.version()
+    };
     if !needed.is_empty() {
-        let entries = list_marketplace_entries(cli).unwrap_or_default();
+        let entries = list_marketplace_entries(cli);
         for name in needed {
+            // Without the registrations, a declared source and ref cannot
+            // be confirmed: never install from such a marketplace.
+            let Some(entries) = entries.as_ref() else {
+                if declared.contains_key(name) {
+                    let why = "claude plugin marketplace list unavailable; \
+                               the declared source and ref cannot be confirmed"
+                        .to_string();
+                    failed_marketplaces.insert(name.to_string(), why.clone());
+                    report.marketplaces.push(MarketplaceOutcome {
+                        name: name.to_string(),
+                        state: MarketplaceState::Failed(why),
+                    });
+                }
+                continue;
+            };
             let entry = entries.iter().find(|m| m.name == name);
             // A registration from another source or ref than declared is
             // never refreshed or installed from.
@@ -946,8 +998,13 @@ pub fn sync_with(
                     Err(e) => MarketplaceState::Failed(e),
                 }
             } else if let Some(entry) = declared.get(name) {
-                match marketplace_source_arg(entry) {
-                    Some(source) => match cli.run(&[
+                let too_old = needs_newer_claude(version.as_deref(), MIN_MARKETPLACE_ADD_JSON);
+                match (marketplace_source_arg(entry), too_old) {
+                    (Some(_), Some(reason)) => {
+                        failed_marketplaces.insert(name.to_string(), reason.clone());
+                        MarketplaceState::Failed(reason)
+                    }
+                    (Some(source), None) => match cli.run(&[
                         "plugin",
                         "marketplace",
                         "add",
@@ -967,7 +1024,7 @@ pub fn sync_with(
                             MarketplaceState::Failed(e)
                         }
                     },
-                    None => {
+                    (None, _) => {
                         let reason = "unsupported marketplace source".to_string();
                         failed_marketplaces.insert(name.to_string(), reason.clone());
                         MarketplaceState::Failed(reason)
@@ -1020,6 +1077,13 @@ pub fn sync_with(
             report.plugins.push(PluginOutcome {
                 id: id.clone(),
                 state: PluginState::Failed(format!("marketplace unavailable: {reason}")),
+            });
+            continue;
+        }
+        if let Some(reason) = needs_newer_claude(version.as_deref(), MIN_PLUGIN_INSTALL_JSON) {
+            report.plugins.push(PluginOutcome {
+                id: id.clone(),
+                state: PluginState::Failed(reason),
             });
             continue;
         }
@@ -1247,6 +1311,7 @@ mod tests {
         calls: RefCell<Vec<String>>,
         answers: Vec<(&'static str, Result<CliOutput, String>)>,
         known: Option<serde_json::Value>,
+        version: Option<String>,
     }
 
     impl FakeClaude {
@@ -1255,7 +1320,12 @@ mod tests {
                 calls: RefCell::new(Vec::new()),
                 answers,
                 known: None,
+                version: None,
             }
+        }
+        fn with_version(mut self, version: &str) -> Self {
+            self.version = Some(version.to_string());
+            self
         }
         fn with_known(mut self, known: serde_json::Value) -> Self {
             self.known = Some(known);
@@ -1269,6 +1339,9 @@ mod tests {
     impl ClaudeCli for FakeClaude {
         fn known_marketplaces(&self) -> Option<serde_json::Value> {
             self.known.clone()
+        }
+        fn version(&self) -> Option<String> {
+            self.version.clone()
         }
         fn run(&self, args: &[&str]) -> Result<CliOutput, String> {
             let joined = args.join(" ");
@@ -1398,6 +1471,142 @@ mod tests {
             Some("project")
         );
         assert_eq!(present_scope(&installed, "elsewhere@m", &here), None);
+        // Status uses the same identity check as sync: a legacy entry
+        // without marketplace shows with an unknown scope.
+        assert_eq!(
+            present_scope(&installed, "legacy@m", &here).as_deref(),
+            Some("unknown")
+        );
+        assert_eq!(present_scope(&installed, "absent@m", &here), None);
+    }
+
+    #[test]
+    fn test_present_scope_prefers_the_exact_id() {
+        let here = ws();
+        let installed = vec![
+            InstalledPlugin {
+                id: "p".into(),
+                scope: None,
+                project_path: None,
+                version: None,
+            },
+            InstalledPlugin {
+                id: "p@m".into(),
+                scope: Some("user".into()),
+                project_path: None,
+                version: None,
+            },
+        ];
+        assert_eq!(
+            present_scope(&installed, "p@m", &here).as_deref(),
+            Some("user")
+        );
+    }
+
+    #[test]
+    fn test_sync_reports_a_claude_code_too_old_for_json_installs() {
+        let cli = FakeClaude::new(vec![
+            ("plugin list --json", ok("[]")),
+            (
+                "plugin marketplace list --json",
+                ok(r#"[{"name":"claude-plugins-official"}]"#),
+            ),
+            ("plugin marketplace update claude-plugins-official", ok("")),
+        ])
+        .with_version("2.1.260");
+        let s = spec(
+            serde_json::json!({
+                "nexus-core@gatewarden-nexus": true,
+                "frontend-design@claude-plugins-official": true
+            }),
+            Some(gatewarden()),
+        );
+        let (report, provenance) = sync(&cli, &ws(), Some(&s), &BTreeMap::new());
+
+        let add = report
+            .marketplaces
+            .iter()
+            .find(|m| m.name == "gatewarden-nexus")
+            .unwrap();
+        assert!(matches!(&add.state, MarketplaceState::Failed(r) if r.contains("2.1.287")));
+        for p in &report.plugins {
+            let PluginState::Failed(reason) = &p.state else {
+                panic!("{} not failed: {:?}", p.id, p.state);
+            };
+            assert!(reason.contains("needs Claude Code"), "{reason}");
+        }
+        assert!(provenance.is_empty());
+        let calls = cli.calls();
+        assert!(calls
+            .iter()
+            .all(|c| !c.starts_with("plugin install") && !c.starts_with("plugin marketplace add")));
+    }
+
+    #[test]
+    fn test_sync_gates_only_the_marketplace_add_between_the_minimums() {
+        let cli = FakeClaude::new(vec![
+            ("plugin list --json", ok("[]")),
+            (
+                "plugin marketplace list --json",
+                ok(r#"[{"name":"claude-plugins-official"}]"#),
+            ),
+            ("plugin marketplace update claude-plugins-official", ok("")),
+            (
+                "plugin install",
+                ok(r#"{"command":"install","outcome":"ok"}"#),
+            ),
+        ])
+        .with_version("2.1.270");
+        let s = spec(
+            serde_json::json!({
+                "nexus-core@gatewarden-nexus": true,
+                "frontend-design@claude-plugins-official": true
+            }),
+            Some(gatewarden()),
+        );
+        let (report, _) = sync(&cli, &ws(), Some(&s), &BTreeMap::new());
+        let state = |id: &str| {
+            report
+                .plugins
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.state.clone())
+                .unwrap()
+        };
+        assert_eq!(
+            state("frontend-design@claude-plugins-official"),
+            PluginState::Installed
+        );
+        assert!(matches!(
+            state("nexus-core@gatewarden-nexus"),
+            PluginState::Failed(r) if r.contains("marketplace unavailable") && r.contains("2.1.287")
+        ));
+    }
+
+    #[test]
+    fn test_sync_never_installs_when_the_registrations_are_unavailable() {
+        let cli = FakeClaude::new(vec![
+            ("plugin list --json", ok("[]")),
+            ("plugin marketplace list --json", fail("")),
+        ]);
+        let s = spec(
+            serde_json::json!({"nexus-core@gatewarden-nexus": true}),
+            Some(gatewarden()),
+        );
+        let (report, provenance) = sync(&cli, &ws(), Some(&s), &BTreeMap::new());
+        assert!(matches!(
+            &report.marketplaces[0].state,
+            MarketplaceState::Failed(r) if r.contains("cannot be confirmed")
+        ));
+        assert!(matches!(
+            &report.plugins[0].state,
+            PluginState::Failed(r) if r.starts_with("marketplace unavailable")
+        ));
+        assert!(provenance.is_empty());
+        assert_eq!(
+            cli.calls(),
+            vec!["plugin list --json", "plugin marketplace list --json"]
+        );
     }
 
     #[test]

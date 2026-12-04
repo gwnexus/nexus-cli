@@ -1425,6 +1425,12 @@ and `nexus run` (before every launch) also install and update them:
 3. Each missing plugin: `claude plugin install <id> --scope project --json`.
    Never with `--yes` / `--accept-command`: a plugin that declares an
    install command needs a person to confirm it (`/plugin` in Claude Code).
+   Installing needs Claude Code 2.1.268 or later, adding a marketplace
+   2.1.287 or later (the `--json` flags); an older version is reported as
+   `FAILED` with the minimum. A marketplace the project declares is only
+   used when `claude plugin marketplace list --json` succeeds: an existing
+   registration must match the declared source and ref, and a marketplace
+   the listing does not show is added from the declaration.
 4. A managed plugin installed at project scope for this workspace is
    updated (`claude plugin update <id> --scope project --json`) when the
    registered marketplace checkout offers a newer version and that version

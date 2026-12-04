@@ -121,7 +121,12 @@ fn claude_code_version() -> Option<String> {
     if !out.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&out.stdout)
+    version_from_output(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The version in `claude --version` output (`"2.1.260 (Claude Code)"`).
+pub(crate) fn version_from_output(stdout: &str) -> Option<String> {
+    stdout
         .split_whitespace()
         .find(|t| parse_version(t).is_some())
         .map(str::to_string)
