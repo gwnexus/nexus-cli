@@ -1428,8 +1428,9 @@ and `nexus run` (before every launch) also install and update them:
    Installing needs Claude Code 2.1.268 or later, adding a marketplace
    2.1.287 or later (the `--json` flags); an older version is reported as
    `FAILED` with the minimum. A marketplace the project declares is only
-   added or installed from when `claude plugin marketplace list --json`
-   confirms its registration (source and ref).
+   used when `claude plugin marketplace list --json` succeeds: an existing
+   registration must match the declared source and ref, and a marketplace
+   the listing does not show is added from the declaration.
 4. A managed plugin installed at project scope for this workspace is
    updated (`claude plugin update <id> --scope project --json`) when the
    registered marketplace checkout offers a newer version and that version
