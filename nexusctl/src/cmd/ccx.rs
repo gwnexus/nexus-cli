@@ -106,6 +106,101 @@ impl CcxLock {
             _ => self.settings_legacy.as_ref(),
         }
     }
+
+    /// What a pull with `current` may treat as written by Nexus: the owned
+    /// record, plus the older records for keys `current` still manages.
+    /// While the export manages a key, its earlier entries are Nexus's and
+    /// leave when the export stops sending them; a key the export stopped
+    /// managing stays ambiguous and keeps its older entries.
+    pub fn settings_for_pull(
+        &self,
+        current: Option<&ClaudeSettingsSpec>,
+    ) -> Option<ClaudeSettingsSpec> {
+        let managed = |key: &String| sends_key(current, key);
+        let legacy = self.legacy_settings().map(|l| spec_keys(l, |k| managed(k)));
+        union_specs(self.settings_owned.as_ref(), legacy.as_ref())
+    }
+
+    /// The older records a pull with `current` carries over: only keys
+    /// `current` no longer manages (the rest is covered by
+    /// [`Self::settings_for_pull`]).
+    pub fn legacy_after_pull(
+        &self,
+        current: Option<&ClaudeSettingsSpec>,
+    ) -> Option<ClaudeSettingsSpec> {
+        let managed = |key: &String| sends_key(current, key);
+        self.legacy_settings()
+            .map(|l| spec_keys(l, |k| !managed(k)))
+            .filter(|s| !s.managed_keys.is_empty())
+    }
+}
+
+/// Whether `current` manages `key` and sends a value for it: only then can
+/// a pull compare older entries with it. A managed key without a value
+/// keeps its older record.
+fn sends_key(current: Option<&ClaudeSettingsSpec>, key: &str) -> bool {
+    current.is_some_and(|c| c.managed_keys.iter().any(|k| k == key) && c.value(key).is_some())
+}
+
+/// The keys of `spec` that `keep` selects, with their values.
+fn spec_keys(spec: &ClaudeSettingsSpec, keep: impl Fn(&String) -> bool) -> ClaudeSettingsSpec {
+    let mut out = ClaudeSettingsSpec {
+        managed_keys: Vec::new(),
+        values: serde_json::Map::new(),
+    };
+    for key in spec.managed_keys.iter().filter(|k| keep(k)) {
+        if let Some(value) = spec.value(key) {
+            out.managed_keys.push(key.clone());
+            out.values.insert(key.clone(), value.clone());
+        }
+    }
+    out
+}
+
+/// Both records in one spec: array entries and keyed-map entries are
+/// combined, any other value comes from `a`.
+fn union_specs(
+    a: Option<&ClaudeSettingsSpec>,
+    b: Option<&ClaudeSettingsSpec>,
+) -> Option<ClaudeSettingsSpec> {
+    let b = b.filter(|b| !b.managed_keys.is_empty());
+    let (a, b) = match (a, b) {
+        (None, None) => return None,
+        (Some(a), None) => return Some(a.clone()),
+        (None, Some(b)) => return Some(b.clone()),
+        (Some(a), Some(b)) => (a, b),
+    };
+    let mut out = spec_keys(a, |_| true);
+    for key in &b.managed_keys {
+        let Some(extra) = b.value(key) else {
+            continue;
+        };
+        let combined = match (out.value(key).cloned(), extra) {
+            (None, extra) => extra.clone(),
+            (Some(serde_json::Value::Array(mut items)), serde_json::Value::Array(more)) => {
+                for item in more {
+                    if !items.contains(item) {
+                        items.push(item.clone());
+                    }
+                }
+                serde_json::Value::Array(items)
+            }
+            (Some(serde_json::Value::Object(mut map)), serde_json::Value::Object(more))
+                if is_keyed_map(key) =>
+            {
+                for (k, v) in more {
+                    map.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+                serde_json::Value::Object(map)
+            }
+            (Some(value), _) => value,
+        };
+        if !out.managed_keys.contains(key) {
+            out.managed_keys.push(key.clone());
+        }
+        out.values.insert(key.clone(), combined);
+    }
+    Some(out)
 }
 
 /// A Claude Code plugin installed by Nexus, as recorded in the CCX lock.

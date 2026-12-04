@@ -245,11 +245,16 @@ One command per activity; each classifies every file itself:
   left alone too. A backend matcher or timeout change replaces an
   unchanged Nexus hook entry. A hook script is only deleted when no hook
   runs it any more; the projection cleanup (runtime switch, `nexus
-  deinit`) follows the same rules unless `--force` is given. Records from an older CLI cannot tell the two apart:
-  their hooks and settings are kept rather than removed (a hook the
-  adapter still sends in its exact generated form is taken over). A
-  runtime switch keeps them too; `nexus deinit` and `--force` remove what
-  such a lock records. A hook script stays while any hook command names
+  deinit`) follows the same rules unless `--force` is given. Records from
+  an older CLI cannot tell the two apart. Their hooks are kept rather than
+  removed (a hook the adapter still sends in its exact generated form is
+  taken over). Their settings count as Nexus's while the export still
+  manages the key: an entry it still sends is taken over, one it no
+  longer sends is removed (for example the `permissions.deny` rules for
+  `.env` files once the project allows reading them). Settings of a key
+  the export stopped managing are kept. A runtime switch keeps such
+  records too; `nexus deinit` and `--force` remove what such a lock
+  records. A hook script stays while any hook command names
   its file.
 - Leftovers of the runtime the project does not use are reported as STALE
   with "run nexus pull to remove it" (see below); unmanaged files are never
@@ -274,6 +279,7 @@ nexus push .nexus/AGENTS.md         # push one content file
 nexus push                          # push all modified content
 nexus reset .claude/rules/10.md     # restore one file (content: backend, projection: desired)
 nexus env set claude.hud minimal --pull   # change the setting a projection comes from
+nexus env set claude.env-read deny --pull # forbid agents to read .env files (default: allow)
 nexus env set                             # or pick the setting and value interactively
 ```
 

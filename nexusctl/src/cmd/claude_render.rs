@@ -1902,10 +1902,13 @@ pub fn render_claude_projection(
     if export_ok && settings_ok {
         let lock = super::ccx::load_lock(target, agentic_root);
         let previous_settings = lock.as_ref().and_then(|l| l.settings.clone());
-        // Removal only touches what Nexus wrote (see `CcxLock::settings_owned`);
-        // what an older CLI recorded is carried over for explicit cleanup.
-        let legacy_settings = lock.as_ref().and_then(|l| l.legacy_settings().cloned());
-        let previous_owned = lock.and_then(|l| l.settings_owned);
+        // Removal only touches what Nexus wrote (see `CcxLock::settings_owned`),
+        // plus what an older CLI recorded for keys the export still manages;
+        // older records of other keys are carried over for explicit cleanup.
+        let legacy_settings = lock
+            .as_ref()
+            .and_then(|l| l.legacy_after_pull(claude_settings));
+        let previous_owned = lock.and_then(|l| l.settings_for_pull(claude_settings));
         let settings_before = read_claude_settings(target);
         let merged = merge_claude_generic_settings_checked(
             target,
@@ -3086,6 +3089,128 @@ mod tests {
         assert_eq!(
             read_claude_settings(&dir)["enabledPlugins"],
             serde_json::json!({"p@m": true})
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn render_settings(dir: &Path, spec: &ClaudeSettingsSpec) {
+        render_claude_projection(
+            dir,
+            "Test Project",
+            ".nexus",
+            &[],
+            &[],
+            &[],
+            None,
+            &[],
+            Some(false),
+            Some(Some(spec)),
+            None,
+            &ClaudeAgentInputs::default(),
+            false,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_older_records_of_a_still_managed_key_leave_with_the_export() {
+        let dir = temp_dir("settings-legacy-managed");
+        fs::create_dir_all(dir.join(".claude")).unwrap();
+        let rules = serde_json::json!(["Read(./.env)", "Read(./.env.local)"]);
+        fs::write(
+            dir.join(".claude/settings.json"),
+            serde_json::json!({"permissions": {"deny": ["Read(./.env)", "Read(./.env.local)", "Bash(rm:*)"]},
+                               "enabledPlugins": {"p@m": true}})
+            .to_string(),
+        )
+        .unwrap();
+        // An older CLI recorded the rules and a plugin without ownership.
+        let older = sample_ccx_spec(
+            &["permissions.deny", "enabledPlugins"],
+            &[
+                ("permissions", serde_json::json!({"deny": rules})),
+                ("enabledPlugins", serde_json::json!({"p@m": true})),
+            ],
+        );
+        ccx::record_settings_in_lock(&dir, ".nexus", Some(&older), None, None).unwrap();
+
+        // The export still manages the key but sends no rules any more.
+        let allowed = sample_ccx_spec(
+            &["permissions.deny"],
+            &[("permissions", serde_json::json!({"deny": []}))],
+        );
+        render_settings(&dir, &allowed);
+        let settings = read_claude_settings(&dir);
+        assert_eq!(
+            settings["permissions"]["deny"],
+            serde_json::json!(["Bash(rm:*)"])
+        );
+        // A key the export stopped managing keeps its older entries.
+        assert_eq!(settings["enabledPlugins"], serde_json::json!({"p@m": true}));
+        let lock = ccx::load_lock(&dir, ".nexus").unwrap();
+        let legacy = lock.settings_legacy.clone().unwrap();
+        assert_eq!(legacy.managed_keys, vec!["enabledPlugins".to_string()]);
+
+        // A managed key without a value keeps its older record.
+        let lock = ccx::load_lock(&dir, ".nexus").unwrap();
+        let no_value = sample_ccx_spec(&["enabledPlugins"], &[]);
+        assert_eq!(
+            lock.legacy_after_pull(Some(&no_value))
+                .map(|l| l.managed_keys),
+            Some(vec!["enabledPlugins".to_string()])
+        );
+        assert!(lock
+            .settings_for_pull(Some(&no_value))
+            .is_none_or(|s| !s.managed_keys.contains(&"enabledPlugins".to_string())));
+
+        // A rule the operator adds afterwards is theirs.
+        let mut settings = settings;
+        settings["permissions"]["deny"] = serde_json::json!(["Bash(rm:*)", "Read(./.env)"]);
+        fs::write(dir.join(".claude/settings.json"), settings.to_string()).unwrap();
+        render_settings(&dir, &allowed);
+        assert_eq!(
+            read_claude_settings(&dir)["permissions"]["deny"],
+            serde_json::json!(["Bash(rm:*)", "Read(./.env)"])
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_older_records_still_sent_are_taken_over() {
+        let dir = temp_dir("settings-legacy-takeover");
+        fs::create_dir_all(dir.join(".claude")).unwrap();
+        let rules = serde_json::json!(["Read(./.env)"]);
+        fs::write(
+            dir.join(".claude/settings.json"),
+            serde_json::json!({"permissions": {"deny": ["Read(./.env)"]}}).to_string(),
+        )
+        .unwrap();
+        let older = sample_ccx_spec(
+            &["permissions.deny"],
+            &[("permissions", serde_json::json!({"deny": rules}))],
+        );
+        ccx::record_settings_in_lock(&dir, ".nexus", Some(&older), None, None).unwrap();
+
+        // Still sent: recorded as Nexus's, no older record left.
+        render_settings(&dir, &older);
+        let lock = ccx::load_lock(&dir, ".nexus").unwrap();
+        assert_eq!(
+            lock.settings_owned
+                .as_ref()
+                .and_then(|o| o.value("permissions.deny")),
+            Some(&rules)
+        );
+        assert!(lock.settings_legacy.is_none());
+
+        // Dropped later: removed.
+        let allowed = sample_ccx_spec(
+            &["permissions.deny"],
+            &[("permissions", serde_json::json!({"deny": []}))],
+        );
+        render_settings(&dir, &allowed);
+        assert_eq!(
+            read_claude_settings(&dir)["permissions"]["deny"],
+            serde_json::json!([])
         );
         let _ = fs::remove_dir_all(&dir);
     }
