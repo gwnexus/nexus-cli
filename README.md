@@ -356,8 +356,13 @@ push refused: the workspace fork changed since your last nexus pull; nothing was
    run nexus pull to take over the change and push again, or nexus push --force to replace it
 ```
 
+A pull that keeps the local version of a file the fork changed (edited,
+committed or refused) keeps the previous base and says so, since a push
+would otherwise replace that change unchecked.
+
 `nexus push --force` replaces the active fork anyway; it asks first unless
-`--yes` is given or the session is non-interactive. After a successful push
+`--yes` is given or the session is non-interactive. It does not settle a
+file changed locally and in the hub: resolve such a file first. After a successful push
 the new fork becomes the recorded base, and the pushed files are recorded
 as synced, so a second push without a pull in between works. `--dry-run`
 already says when the push would be refused. When nothing is recorded yet

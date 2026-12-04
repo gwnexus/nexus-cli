@@ -874,19 +874,7 @@ impl NexusClient {
         let status = resp.status();
 
         if status.is_success() {
-            if resp
-                .content_length()
-                .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
-            {
-                return Err(response_too_large());
-            }
-            let mut body = Vec::new();
-            while let Some(chunk) = resp.chunk().await? {
-                body.extend_from_slice(&chunk);
-                if body.len() > MAX_RESPONSE_BYTES {
-                    return Err(response_too_large());
-                }
-            }
+            let body = read_bounded_body(&mut resp).await?;
             let bytes: &[u8] = if body.is_empty() && empty_as_null {
                 b"null"
             } else {
@@ -952,7 +940,9 @@ impl NexusClient {
                 .await
                 .map(|r| WorkspacePushOutcome::Pushed(Box::new(r)));
         }
-        let value: serde_json::Value = resp.json().await.unwrap_or_default();
+        let mut resp = resp;
+        let body = read_bounded_body(&mut resp).await?;
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
         let error = value
             .get("error")
             .and_then(|e| e.as_str())
@@ -1048,6 +1038,24 @@ impl NexusClient {
         let tokens: Vec<InferenceTokenInfo> = serde_json::from_value(tokens_value)?;
         Ok(tokens)
     }
+}
+
+/// A response body, refused once it exceeds [`MAX_RESPONSE_BYTES`].
+async fn read_bounded_body(resp: &mut reqwest::Response) -> Result<Vec<u8>, Error> {
+    if resp
+        .content_length()
+        .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
+    {
+        return Err(response_too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        body.extend_from_slice(&chunk);
+        if body.len() > MAX_RESPONSE_BYTES {
+            return Err(response_too_large());
+        }
+    }
+    Ok(body)
 }
 
 /// The `ws_push` request body. Base and force are only sent when set, so

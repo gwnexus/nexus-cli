@@ -520,7 +520,7 @@ fn fork_changed_message(active: Option<&ActiveWorkspaceFork>) -> String {
         _ => "changed in the hub".to_string(),
     };
     format!(
-        "push refused: the workspace fork changed since your last nexus pull; nothing was pushed\n   \
+        "push refused: the workspace fork changed since your last nexus pull; no workspace fork was created or replaced\n   \
          active fork: {label} ({how})\n   \
          run nexus pull to take over the change and push again, or nexus push --force to replace it"
     )
@@ -672,7 +672,7 @@ pub async fn run(
         Ok(base) => base,
         Err(_) if force => None,
         Err(e) => anyhow::bail!(
-            "push stopped: {e}; run nexus pull to record the fork again, or nexus push --force (nothing was pushed)"
+            "push stopped: {e}; run nexus pull to record the fork again, or nexus push --force (no workspace fork was created or replaced)"
         ),
     };
     // A file that should go into the new fork but cannot be read would be
@@ -871,7 +871,7 @@ pub async fn run(
         return Ok(());
     }
     if force && !confirm_force(active_fork.as_deref(), assume_yes) {
-        anyhow::bail!("push cancelled; nothing was pushed");
+        anyhow::bail!("push cancelled; no workspace fork was created or replaced");
     }
     // The local files that go into the new fork, with the hash of what is
     // sent: recorded after the push, so the next push (without a pull in

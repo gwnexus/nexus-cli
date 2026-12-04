@@ -384,3 +384,43 @@ fn push_without_a_recorded_base_says_so() {
         run.all()
     );
 }
+
+/// A pull that keeps a local edit of a file the fork changed does not
+/// advance the base: the next push is still refused by the hub, and
+/// `--force` does not settle the local conflict.
+#[test]
+fn pull_keeping_a_changed_file_keeps_the_base() {
+    let (api, ws, mut backend) = pulled_with_revision();
+    ws.write(SETUP, "#!/bin/sh\necho mine\n");
+    backend.fork = Some(("fork-1", "rev-2"));
+    backend.scripts[0].1 = "#!/bin/sh\necho hub\n".into();
+    // A file the fork changed and nobody edited locally is still taken.
+    backend.scripts[1].1 = "#!/bin/sh\necho check2\n".into();
+    backend.install(&api);
+    let run = ws.nexus(&api, &["pull", "--trust"]);
+    run.assert_ok();
+    assert!(run.all().contains("kept a local version"), "{}", run.all());
+    assert!(ws.read(BASE).contains("rev-1"));
+    assert_eq!(ws.read(SETUP), "#!/bin/sh\necho mine\n");
+
+    let run = ws.nexus(&api, &["push", "--force"]);
+    assert!(!run.ok, "{}", run.all());
+    assert!(
+        run.all().contains("--force does not apply"),
+        "{}",
+        run.all()
+    );
+    assert!(api.pushes().is_empty());
+}
+
+/// Without a hub-side change of the edited file, the pull advances the base.
+#[test]
+fn pull_with_only_local_edits_advances_the_base() {
+    let (api, ws, mut backend) = pulled_with_revision();
+    ws.write(SETUP, "#!/bin/sh\necho mine\n");
+    backend.fork = Some(("fork-1", "rev-2"));
+    backend.scripts[1].1 = "#!/bin/sh\necho check2\n".into();
+    backend.install(&api);
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    assert!(ws.read(BASE).contains("rev-2"));
+}
