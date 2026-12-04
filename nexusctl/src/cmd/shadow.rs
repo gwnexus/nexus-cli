@@ -813,9 +813,14 @@ pub fn tracked_excluded(workspace: &Path) -> Vec<String> {
         return Vec::new();
     };
     let prefix = workspace_prefix(&repo, workspace);
-    server_exclude_entries(workspace)
+    // Git is asked with the rule as stored (anchored, older bare or `**/`),
+    // the workspace path is what is shown.
+    read_exclude(&repo.exclude)
+        .map(|c| block_entries(&c, SERVER_MARKER_START, SERVER_MARKER_END))
+        .unwrap_or_default()
         .into_iter()
-        .filter(|p| is_pattern_tracked(&repo.work_tree, &anchor_entry(p, prefix.as_deref())))
+        .filter(|raw| is_pattern_tracked(&repo.work_tree, raw))
+        .map(|raw| unanchor_entry(&raw, prefix.as_deref()))
         .collect()
 }
 
@@ -2705,6 +2710,34 @@ mod tests {
             .unwrap();
         assert!(!ignored.success());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_tracked_excluded_checks_the_stored_rule() {
+        let dir = git_repo("stored-rule");
+        fs::create_dir_all(dir.join("infra/.vault")).unwrap();
+        fs::write(dir.join("infra/.vault/README"), "keep\n").unwrap();
+        git(&dir, &["add", "infra/.vault/README"]);
+        fs::create_dir_all(dir.join(".git/info")).unwrap();
+        // An older bare rule still covers the deeper folder: reported.
+        fs::write(
+            dir.join(".git/info/exclude"),
+            format!("{SERVER_MARKER_START}\n.vault\n{SERVER_MARKER_END}\n"),
+        )
+        .unwrap();
+        assert_eq!(tracked_excluded(&dir), vec![".vault"]);
+        // The anchored rule does not: not reported.
+        fs::write(
+            dir.join(".git/info/exclude"),
+            format!("{SERVER_MARKER_START}\n/.vault\n{SERVER_MARKER_END}\n"),
+        )
+        .unwrap();
+        assert!(tracked_excluded(&dir).is_empty());
+        // Seen from a workspace below the top level, the same.
+        let ws = dir.join("apps/web");
+        fs::create_dir_all(&ws).unwrap();
+        assert!(tracked_excluded(&ws).is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
