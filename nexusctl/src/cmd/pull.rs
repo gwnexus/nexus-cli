@@ -2132,16 +2132,17 @@ pub async fn run_with_root_hook(
                     })
                     .await?
                 };
-                if diverged.is_empty() {
+                // Without a revision there is no base to keep: it goes.
+                if diverged.is_empty() || export.fork_revision.is_none() {
                     super::fork_base::record_or_warn(
                         &workspace,
                         &project_id,
                         export.fork_id.as_deref(),
                         export.fork_revision.as_deref(),
                     );
-                } else if export.fork_revision.is_some() {
+                } else {
                     println!(
-                        "   {} {} kept a local version while the fork changed it: nexus push stays checked against the previous pull and is refused until that is resolved (nexus diff, then nexus pull --force, or nexus push --force)",
+                        "   {} {} kept a local version while the fork changed it: nexus push stays checked against the previous pull and is refused until that is resolved (nexus diff, then edit, nexus reset or nexus pull --force)",
                         style("i").bold().blue(),
                         diverged.join(", ")
                     );

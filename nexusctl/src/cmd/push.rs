@@ -339,6 +339,15 @@ fn workspace_change(
     }
 }
 
+/// Whether `local` and the fork's `body` both changed since the record.
+fn changed_on_both_sides(local: &str, recorded: Option<&str>, body: &str) -> bool {
+    use crate::cmd::workspace_state::{classify_workspace_file, State};
+    matches!(
+        classify_workspace_file(Some(local.as_bytes()), recorded, body),
+        Some(State::Conflict)
+    )
+}
+
 /// The fork's body when the local file is unchanged since the last pull
 /// and the fork has a newer version: the push must carry that version, not
 /// the stale local copy.
@@ -725,6 +734,9 @@ pub async fn run(
     // Files to push (manifest-tracked or named explicitly) and their changes.
     let mut tracked = HashSet::new();
     let mut changes = Vec::new();
+    // Files changed locally and in the fork, on this very export: `--force`
+    // never uploads such a file over the fork's change.
+    let mut conflicted: Vec<String> = Vec::new();
     // Files unchanged locally whose fork version is newer: the new fork
     // takes the fork version, not the stale local copy.
     let mut newer_in_fork: Vec<(String, String)> = Vec::new();
@@ -788,6 +800,12 @@ pub async fn run(
             continue;
         }
         let recorded = recorded_hash(&key, &manifest);
+        if desired
+            .get(&key)
+            .is_some_and(|body| changed_on_both_sides(&local, recorded, body))
+        {
+            conflicted.push(key.clone());
+        }
         if let Some(change) = workspace_change(
             &local,
             recorded,
@@ -878,6 +896,12 @@ pub async fn run(
         );
         return Ok(());
     }
+    if force && !conflicted.is_empty() {
+        anyhow::bail!(
+            "push stopped: --force does not apply to files changed locally and in the backend ({}); resolve them first (nexus diff, then edit, nexus reset or nexus pull --force); no workspace fork was created or replaced",
+            conflicted.join(", ")
+        );
+    }
     if force && !confirm_force(active_fork.as_deref(), assume_yes) {
         anyhow::bail!("push cancelled; no workspace fork was created or replaced");
     }
@@ -888,10 +912,12 @@ pub async fn run(
     // The local files that go into the new fork, hashed from the very text
     // that is sent: recorded after the push, so the next push (without a
     // pull in between) does not take the own push for a backend change.
-    let pushed_local: Vec<(String, String)> = changes
+    // Every tracked file read from disk counts, also one unchanged at the
+    // comparison above: it may have been saved since.
+    let pushed_local: Vec<(String, String)> = tracked
         .iter()
-        .filter(|(change, key)| !matches!(change, Change::Deleted) && !kept.contains_key(key))
-        .filter_map(|(_, key)| {
+        .filter(|key| !kept.contains_key(*key))
+        .filter_map(|key| {
             let body = match key.strip_prefix(&format!("{SCRIPTS_DIR}/")) {
                 Some(rel) => script_files.as_ref()?.get(rel)?,
                 None if key == "devbox.json" => devbox_text.as_ref()?,
@@ -1098,6 +1124,16 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("not valid JSON"), "{err}");
+    }
+
+    #[test]
+    fn test_changed_on_both_sides() {
+        let recorded = sha256_hex("a\n");
+        assert!(changed_on_both_sides("local\n", Some(&recorded), "hub\n"));
+        // Only the local side changed: a plain edit, forcing is fine.
+        assert!(!changed_on_both_sides("local\n", Some(&recorded), "a\n"));
+        // Only the fork changed.
+        assert!(!changed_on_both_sides("a\n", Some(&recorded), "hub\n"));
     }
 
     #[test]
