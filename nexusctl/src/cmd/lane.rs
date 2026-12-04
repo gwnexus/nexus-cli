@@ -220,12 +220,26 @@ fn gateway_url_allowed(url: &str) -> bool {
     }
 }
 
-/// `url` for display: user name and password replaced by `***`.
+/// `url` for display: user name, password, query and fragment replaced by
+/// `***` (any of them may carry a secret).
 fn display_url(url: &str) -> String {
     match reqwest::Url::parse(url) {
-        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
-            let _ = parsed.set_username("***");
-            let _ = parsed.set_password(None);
+        Ok(mut parsed)
+            if !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some() =>
+        {
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                let _ = parsed.set_username("***");
+                let _ = parsed.set_password(None);
+            }
+            if parsed.query().is_some() {
+                parsed.set_query(Some("***"));
+            }
+            if parsed.fragment().is_some() {
+                parsed.set_fragment(Some("***"));
+            }
             parsed.to_string()
         }
         // `user:pw@host` without a scheme parses as an opaque URL whose
@@ -759,6 +773,18 @@ struct KdlNode {
 /// (slashdash comments, line continuations, unbalanced braces, an
 /// unterminated string or comment): the caller then leaves the layout
 /// alone.
+/// Length of the KDL newline at `i` (CR, LF, CRLF, NEL, FF, LS, PS), 0 if
+/// there is none.
+fn kdl_newline_len(bytes: &[u8], i: usize) -> usize {
+    match bytes.get(i..).unwrap_or_default() {
+        [b'\r', b'\n', ..] => 2,
+        [b'\r' | b'\n' | 0x0C, ..] => 1,
+        [0xC2, 0x85, ..] => 2,
+        [0xE2, 0x80, 0xA8 | 0xA9, ..] => 3,
+        _ => 0,
+    }
+}
+
 fn kdl_nodes(src: &str) -> Option<Vec<KdlNode>> {
     let bytes = src.as_bytes();
     let mut nodes: Vec<KdlNode> = Vec::new();
@@ -770,7 +796,7 @@ fn kdl_nodes(src: &str) -> Option<Vec<KdlNode>> {
         let depth = open.len() - 1;
         match c {
             b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                while i < bytes.len() && bytes[i] != b'\n' {
+                while i < bytes.len() && kdl_newline_len(bytes, i) == 0 {
                     i += 1;
                 }
                 continue;
@@ -796,7 +822,12 @@ fn kdl_nodes(src: &str) -> Option<Vec<KdlNode>> {
             }
             b'/' if bytes.get(i + 1) == Some(&b'-') => return None,
             b'\\' => return None,
-            b'\n' | b';' => {
+            _ if kdl_newline_len(bytes, i) > 0 => {
+                open[depth] = None;
+                i += kdl_newline_len(bytes, i);
+                continue;
+            }
+            b';' => {
                 open[depth] = None;
                 i += 1;
                 continue;
@@ -860,7 +891,8 @@ fn kdl_nodes(src: &str) -> Option<Vec<KdlNode>> {
             while i < bytes.len()
                 && !bytes[i].is_ascii_whitespace()
                 && !matches!(bytes[i], b'{' | b'}' | b';' | b'"')
-                && !(bytes[i] == b'/' && matches!(bytes.get(i + 1), Some(b'/' | b'*')))
+                && kdl_newline_len(bytes, i) == 0
+                && !(bytes[i] == b'/' && matches!(bytes.get(i + 1), Some(b'/' | b'*' | b'-')))
             {
                 i += 1;
             }
@@ -937,8 +969,26 @@ fn layout_with_actor_panes(
     }
     tab.push_str("        }\n    }\n");
 
+    // A default tab template applies to every tab, the added one too: it
+    // needs a `children` slot for the tab's panes.
+    let template_without_slot = children
+        .iter()
+        .filter(|n| n.name == "default_tab_template")
+        .any(|t| {
+            !nodes
+                .iter()
+                .any(|n| n.name == "children" && n.depth > 1 && n.start > t.start && n.end <= t.end)
+        });
+    if template_without_slot {
+        return None;
+    }
+    let is_pane = |n: &&KdlNode| IMPLICIT_TAB_NODES.contains(&n.name.as_str());
     let body = &layout[open + 1..close];
     let new_body = if children.iter().any(|n| n.name == "tab") {
+        // Zellij rejects tabs next to layout-level panes.
+        if children.iter().any(is_pane) {
+            return None;
+        }
         format!("{}\n{tab}", body.trim_end())
     } else {
         // Implicit single tab: move its panes into an explicit first tab,
@@ -962,7 +1012,14 @@ fn layout_with_actor_panes(
             moved.push_str("        ");
             moved.push_str(&layout[n.start..n.end]);
             moved.push('\n');
-            cursor = n.end;
+            // A `;` ending the pane goes with it.
+            let after = &layout[n.end..close];
+            let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
+            cursor = if after[spaces..].starts_with(';') {
+                n.end + spaces + 1
+            } else {
+                n.end
+            };
         }
         rest.push_str(&layout[cursor..close]);
         format!("{}\n    tab {{\n{moved}    }}\n{tab}", rest.trim_end())
@@ -1644,6 +1701,61 @@ mod tests {
             .map(|n| n.name)
             .collect();
         assert_eq!(top, ["default_tab_template", "tab", "tab"]);
+    }
+
+    #[test]
+    fn test_layout_review_cases() {
+        let actors = [actor("spark-coder", "a")];
+        let top = |out: &str| -> Vec<String> {
+            kdl_nodes(out)
+                .unwrap()
+                .into_iter()
+                .filter(|n| n.depth == 1)
+                .map(|n| n.name)
+                .collect()
+        };
+        // A bare CR ends a node: cwd stays at layout level.
+        let out =
+            layout_with_actor_panes("layout {\n    pane\r    cwd \"/work\"\n}\n", &actors, "n")
+                .unwrap();
+        assert_eq!(top(&out), ["cwd", "tab", "tab"], "{out:?}");
+        // Slashdash right after a name is refused.
+        assert_eq!(
+            layout_with_actor_panes(
+                "layout {\n    tab {\n        pane/-{ pane }\n    }\n}\n",
+                &actors,
+                "n"
+            ),
+            None
+        );
+        // Tabs next to layout-level panes are refused.
+        assert_eq!(
+            layout_with_actor_panes("layout {\n    tab\n    pane\n}\n", &actors, "n"),
+            None
+        );
+        // A default tab template without a children slot is refused.
+        assert_eq!(
+            layout_with_actor_panes(
+                "layout {\n    default_tab_template { pane; }\n    pane\n}\n",
+                &actors,
+                "n"
+            ),
+            None
+        );
+        // Semicolons move with their panes.
+        let out = layout_with_actor_panes("layout { pane; pane; }\n", &actors, "n").unwrap();
+        assert!(!out.contains(';'), "{out}");
+        assert_eq!(top(&out), ["tab", "tab"], "{out}");
+    }
+
+    #[test]
+    fn test_display_url_hides_query_and_fragment() {
+        let shown = display_url("https://gw.example/p?key=secret#frag");
+        assert!(
+            !shown.contains("secret") && !shown.contains("frag"),
+            "{shown}"
+        );
+        assert_eq!(display_url("https://gw.example/p"), "https://gw.example/p");
     }
 
     #[test]
