@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Local-lane actors start more reliably.** `nexus run --actor-panes` adds the `actors` tab inside the parsed `layout` node instead of before the file's last closing brace, so a brace in a trailing comment or string no longer misplaces it; a layout without tabs gets its panes wrapped into a first tab, and a layout that cannot be extended safely starts unchanged with a warning. `nexus actors run` reports a failed backend refresh with the cached actors instead of claiming the project has none, and a confirmed empty export no longer falls back to a stale cache. A gateway URL with a query or fragment is refused, since endpoint paths are appended to it.
+
+### Tests
+- Unit tests for the local lane: layout extension with braces in comments and strings, layouts without tabs, layouts left alone, the generated workspace layout, gateway URLs with query or fragment, the failed-refresh message, and the fresh export when the cache write fails.
+
 ## [0.52.1] - 2026-12-04
 
 ### Fixed
