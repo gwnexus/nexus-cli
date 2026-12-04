@@ -224,6 +224,10 @@ fn gateway_url_allowed(url: &str) -> bool {
 /// `***` (any of them may carry a secret).
 fn display_url(url: &str) -> String {
     match reqwest::Url::parse(url) {
+        // `user:pw@host` without a scheme parses as an opaque URL whose
+        // "scheme" is the user name: no user info to mask, so hide it all
+        // (also with a query or fragment).
+        Ok(parsed) if parsed.cannot_be_a_base() && url.contains('@') => "<invalid URL>".to_string(),
         Ok(mut parsed)
             if !parsed.username().is_empty()
                 || parsed.password().is_some()
@@ -242,12 +246,9 @@ fn display_url(url: &str) -> String {
             }
             parsed.to_string()
         }
-        // `user:pw@host` without a scheme parses as an opaque URL whose
-        // "scheme" is the user name: no user info to mask, so hide it all.
-        Ok(parsed) if parsed.cannot_be_a_base() && url.contains('@') => "<invalid URL>".to_string(),
         Ok(_) => url.to_string(),
         // Unparseable: show it only when it cannot hide credentials.
-        Err(_) if url.contains('@') => "<invalid URL>".to_string(),
+        Err(_) if url.contains(['@', '?', '#']) => "<invalid URL>".to_string(),
         Err(_) => url.to_string(),
     }
 }
@@ -1756,6 +1757,13 @@ mod tests {
             "{shown}"
         );
         assert_eq!(display_url("https://gw.example/p"), "https://gw.example/p");
+        // Opaque `user:pw@host` forms stay fully hidden with a query or fragment.
+        for url in [
+            "alice:secret@gw.example.invalid?x=1",
+            "alice:secret@gw.example.invalid#f",
+        ] {
+            assert_eq!(display_url(url), "<invalid URL>", "{url}");
+        }
     }
 
     #[test]
