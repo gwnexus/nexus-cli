@@ -10,8 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Local-lane actors start more reliably.** `nexus run --actor-panes` adds the `actors` tab inside the parsed `layout` node instead of before the file's last closing brace, so a brace in a trailing comment or string no longer misplaces it; a layout without tabs gets its panes wrapped into a first tab, and a layout that cannot be extended safely starts unchanged with a warning. `nexus actors run` reports a failed backend refresh with the cached actors instead of claiming the project has none, and a confirmed empty export no longer falls back to a stale cache. A gateway URL with a query or fragment is refused, since endpoint paths are appended to it.
 
+- **Server exclude entries only hide the workspace's own paths.** In a workspace at the repository's top level, the entries of the managed blocks in `.git/info/exclude` (server paths and machine-local scripts) are now written anchored (`/.vault`, `/devbox.json`), and `nexus pull --untrack-shadowed` uses the same anchored patterns. Before, an entry without a slash such as `.vault` also hid a folder of the same name deeper in the repository (`infra/.vault/`), so new files there were ignored by git, and `nexus pull` and `nexus status` reported the path as excluded but still tracked when such a folder held tracked files. A workspace below the top level, or one whose place in the repository cannot be told, still writes its entries as sent, because the blocks are shared by every workspace in the repository; `**/` entries stay as sent. An older unanchored block is rewritten on the next pull without being reported as a change.
+
 ### Tests
 - Unit tests for the local lane: layout extension with braces in comments and strings, layouts without tabs, layouts left alone, the generated workspace layout, gateway URLs with query or fragment, the failed-refresh message, and the fresh export when the cache write fails.
+- Unit tests for anchored exclude entries: a tracked folder of the same name deeper in the repository, an older unanchored block, a workspace below the top level, `**/` entries, and untracking with a same-named file deeper in the repository.
 
 ## [0.52.1] - 2026-12-04
 

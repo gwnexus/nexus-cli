@@ -6275,7 +6275,7 @@ mod tests {
         );
         let exclude = exclude_file(dir);
         assert!(exclude.contains("# >>> nexus local scripts"));
-        assert!(exclude.lines().any(|l| l == LOCAL_SH));
+        assert!(exclude.lines().any(|l| *l == format!("/{LOCAL_SH}")));
 
         // git does not see the file (the test repo has no exclude for the
         // sync manifest under .nexus/, real workspaces do), and push/status
@@ -6316,7 +6316,9 @@ mod tests {
         // No longer delivered while edited: kept, and still excluded.
         assert_eq!(sync_local(dir, &local_map(&[])), 0);
         assert!(dir.join(LOCAL_SH).exists());
-        assert!(exclude_file(dir).lines().any(|l| l == LOCAL_SH));
+        assert!(exclude_file(dir)
+            .lines()
+            .any(|l| *l == format!("/{LOCAL_SH}")));
 
         // Back to the delivered version, then dropped: removed with its
         // exclude entry and manifest record.
