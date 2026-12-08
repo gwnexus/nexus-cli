@@ -3164,6 +3164,10 @@ const REFUSED_ENV_VARS: &[&str] = &[
     "PATH",
     "HOME",
     "SHELL",
+    // Restart markers of `nexus run` in devbox: the outer shell becomes the
+    // tool's SHELL, so an env file must not set them.
+    "NEXUS_DEVBOX_RESTART",
+    "NEXUS_DEVBOX_OUTER_SHELL",
     "USER",
     "LOGNAME",
     "TMPDIR",
@@ -3377,6 +3381,8 @@ mod tests {
             "HTTPS_PROXY",
             "SSL_CERT_FILE",
             "PATH",
+            "NEXUS_DEVBOX_RESTART",
+            "NEXUS_DEVBOX_OUTER_SHELL",
         ] {
             assert!(super::refused_env_var(key, "x", true).is_some(), "{key}");
             assert!(super::refused_env_var(key, "x", false).is_some(), "{key}");
