@@ -859,8 +859,9 @@ pub struct RunTarget {
     /// set only together with `workspace: "zellij"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<String>,
-    /// Extra arguments for the tool in a plain (non-zellij) launch, e.g.
-    /// `["--chrome"]`. The CLI passes only allow-listed entries.
+    /// Extra arguments for the tool in a plain (non-zellij) launch. No
+    /// current backend sends any; the CLI passes none and reports them as
+    /// ignored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_args: Vec<String>,
 }

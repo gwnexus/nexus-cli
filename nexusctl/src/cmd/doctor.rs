@@ -330,7 +330,6 @@ pub async fn claude(api_url: &str, fix: bool, assume_yes: bool, json: bool) -> a
     }
     let zellij_workspace =
         run_target.as_ref().and_then(|t| t.workspace.as_deref()) == Some("zellij");
-    let chrome = super::run::planned_start_uses_chrome(run_target.as_ref(), &workspace);
     let plugin_programs = super::plugin_requirements::check(&plugin_requirements, &workspace);
     // Which Zellij config `nexus run` uses.
     let zellij_config = zellij_workspace.then(|| {
@@ -405,7 +404,6 @@ pub async fn claude(api_url: &str, fix: bool, assume_yes: bool, json: bool) -> a
                 "tools": tools,
                 "claude_code_compatibility": compat_range,
                 "claude_code_compatible": claude_compatible,
-                "claude_chrome": chrome,
                 "plugin_programs": plugin_programs,
                 "zellij_config": zellij_config.as_ref().map(|c| serde_json::json!({
                     "source": c.kind(),
@@ -460,9 +458,6 @@ pub async fn claude(api_url: &str, fix: bool, assume_yes: bool, json: bool) -> a
             result
         };
         print_check(&t.tool, &result);
-        if t.tool == "claude" && chrome {
-            print_check("", &CheckResult::Info(super::run::CHROME_HINT.into()));
-        }
         if t.tool == "claude" && claude_compatible == Some(false) {
             print_check(
                 "",

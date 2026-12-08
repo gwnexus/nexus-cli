@@ -704,26 +704,13 @@ tool only in a plain start. In the zellij workspace the layout defines the
 pane commands, so the arguments are ignored with a warning; use `--plain`
 to pass them.
 
-**Claude in Chrome (experimental).** Claude Code offers its browser tools
-only to a session started with `claude --chrome`. The hub's per-user
-workspace setting turns this on: in the zellij workspace your personal
-layout starts the claude pane with `--chrome` (`nexus run` keeps the pane
-command as written, also with `--actor-panes` and the dispatches pane); in
-a plain start the backend sends `run_target.tool_args: ["--chrome"]` and
-`nexus run` adds it to the `claude` command line, before your own
-`-- <args>`. `tool_args` is allow-listed on the CLI side: only `--chrome`
-is passed, any other entry is dropped with a `Tool args` warning, so the
-backend cannot add other Claude Code flags. When the start uses
-`--chrome`, the pre-launch check shows a `Chrome` info row.
-
-The support is experimental: whether the browser tools appear depends on
-Chrome, the Claude extension and the local setup, which the CLI does not
-check. The backend sends `tool_args` for both workspaces, so a zellij
-project started plain (`--plain`, `[run] workspace = "none"`, or the
-fallback when zellij or the layout is missing) keeps `--chrome`; in the
-zellij workspace `nexus run` ignores `tool_args` and uses the layout. An
-older backend sends `tool_args` only for `workspace: "none"`; a zellij
-project started plain then starts `claude` without `--chrome`.
+**Browser tools.** The browser tool (Claude in Chrome or Playwright) is a
+per-user hub setting delivered through the generated Claude Code settings
+and `.mcp.json`, not through a launch flag. `nexus run` passes no
+`run_target.tool_args` to the tool: an entry a backend still sends is
+dropped with a `Tool args` warning, so the backend cannot add Claude Code
+flags to your session. In the zellij workspace the layout defines the pane
+commands, which `nexus run` keeps as written.
 
 **Devbox shell.** In a workspace with `devbox.json`, the pre-launch check
 shows a `Devbox shell` row: active, active for another project (warning),
@@ -862,12 +849,6 @@ flagged. `--output json` reports them as `mcp_servers`.
 `nexus run`); it does not change the exit code. `--output json` reports every
 listed program as `plugin_programs` (`plugin`, `binary`, `found`, and the
 `message` when missing).
-
-**Claude in Chrome (experimental).** When the start `nexus run` would make
-without flags uses `--chrome` (the claude pane of the layout, or
-`tool_args` in a plain start; the local `[run] workspace` counts), the
-claude row gets an info line. `--output json` reports it as `claude_chrome`. The
-Chrome extension itself is not checked.
 
 `nexus run` embeds the same checks and adds a **launch countdown** after
 they complete. The countdown gives you a moment to review the results before

@@ -1293,7 +1293,7 @@ enum RowLevel {
 /// operator's own `-- <args>`, the preflight "Workspace" row, and the
 /// session-summary line. `workspace` is true when the tool runs inside the
 /// zellij workspace (the operator's args would reach zellij, not the tool);
-/// `ignored_tool_args` lists `run_target.tool_args` outside the allow-list.
+/// `ignored_tool_args` lists the `run_target.tool_args` a backend still sent.
 #[derive(Debug, PartialEq, Eq)]
 struct Launch {
     tool: String,
@@ -1308,113 +1308,21 @@ struct Launch {
     approved_inputs: Vec<String>,
 }
 
-/// `run_target.tool_args` entries `nexus run` passes to Claude Code. The
-/// list is closed: the backend must not be able to add arbitrary flags
-/// (e.g. ones that loosen permissions) to the operator's session.
-const CLAUDE_TOOL_ARGS: &[&str] = &["--chrome"];
-
-/// Split `run_target.tool_args` into the allow-listed args for a plain
-/// Claude Code launch and the ignored rest. Other tools get none.
-fn split_tool_args(
-    tool: &str,
-    run_target: Option<&nexus_core::api::RunTarget>,
-) -> (Vec<String>, Vec<String>) {
+/// `run_target.tool_args` of a Claude Code target. None is passed: the
+/// backend must not be able to add flags (e.g. ones that loosen
+/// permissions) to the operator's session, and it no longer sends any, so
+/// they are listed as ignored. Other tools get none.
+fn ignored_tool_args(tool: &str, run_target: Option<&nexus_core::api::RunTarget>) -> Vec<String> {
     let Some(target) = run_target.filter(|t| t.tool == "claude" && tool == "claude") else {
-        return (Vec::new(), Vec::new());
+        return Vec::new();
     };
-    let mut allowed: Vec<String> = Vec::new();
-    let mut ignored = Vec::new();
+    let mut ignored: Vec<String> = Vec::new();
     for arg in &target.tool_args {
-        if !CLAUDE_TOOL_ARGS.contains(&arg.as_str()) {
+        if !ignored.contains(arg) {
             ignored.push(arg.clone());
-        } else if !allowed.contains(arg) {
-            allowed.push(arg.clone());
         }
     }
-    (allowed, ignored)
-}
-
-/// Preflight hint when Claude Code starts with `--chrome`. The flag is
-/// experimental: the browser tools depend on the Chrome extension and the
-/// local setup, which the CLI cannot check.
-pub(crate) const CHROME_HINT: &str =
-    "Claude in Chrome (experimental): starts with --chrome, needs Chrome with the Claude extension running";
-
-fn is_claude_command(word: &str) -> bool {
-    word == "claude" || word.ends_with("/claude")
-}
-
-/// Whether a zellij layout starts Claude Code with `--chrome`: a shell pane
-/// (`sh -c "claude --chrome; ..."`, also with other flags, `exec` or a full
-/// path) or a pane with `command="claude"` whose args list `"--chrome"`.
-pub(crate) fn layout_starts_claude_with_chrome(kdl: &str) -> bool {
-    let shell_form = kdl.split(['"', ';', '&', '|', '\n']).any(|cmd| {
-        let mut words = cmd
-            .split_whitespace()
-            .skip_while(|w| *w == "exec" || w.contains('='));
-        words.next().is_some_and(is_claude_command) && words.any(|w| w == "--chrome")
-    });
-    shell_form
-        || kdl.match_indices("command=\"").any(|(i, m)| {
-            let rest = &kdl[i + m.len()..];
-            let Some(end) = rest.find('"') else {
-                return false;
-            };
-            is_claude_command(&rest[..end])
-                && rest[end..]
-                    .split('}')
-                    .next()
-                    .is_some_and(|block| block.contains("\"--chrome\""))
-        })
-}
-
-/// Whether the start runs Claude Code with `--chrome`: a plain start from
-/// the allow-listed `tool_args`, the zellij workspace from its layout.
-fn launch_uses_chrome(launch: &Launch) -> bool {
-    if !launch.workspace {
-        return launch.tool == "claude" && launch.leading_args.iter().any(|a| a == "--chrome");
-    }
-    launch
-        .leading_args
-        .iter()
-        .position(|a| a == "--layout")
-        .and_then(|i| launch.leading_args.get(i + 1))
-        .and_then(|p| fs::read_to_string(p).ok())
-        .is_some_and(|kdl| layout_starts_claude_with_chrome(&kdl))
-}
-
-/// Whether `nexus run` without flags would start Claude Code with
-/// `--chrome`, honouring the local `[run] workspace` (for `nexus doctor`).
-pub(crate) fn planned_start_uses_chrome(
-    run_target: Option<&nexus_core::api::RunTarget>,
-    workspace: &Path,
-) -> bool {
-    let local = config::load_run_workspace(Some(workspace));
-    let choice = local
-        .as_deref()
-        .filter(|n| SUPPORTED_WORKSPACES.contains(n))
-        .map(|n| (n, WorkspaceSource::LocalConfig));
-    start_uses_chrome(run_target, choice, workspace, &ZellijHost::detect())
-}
-
-fn start_uses_chrome(
-    run_target: Option<&nexus_core::api::RunTarget>,
-    choice: Option<(&str, WorkspaceSource)>,
-    workspace: &Path,
-    zellij: &ZellijHost,
-) -> bool {
-    let Some(target) = run_target.filter(|t| t.tool == "claude") else {
-        return false;
-    };
-    launch_uses_chrome(&resolve_launch(
-        None,
-        None,
-        None,
-        Some(target),
-        choice,
-        workspace,
-        zellij,
-    ))
+    ignored
 }
 
 /// The tool's command line (the launch's own args, then the operator's
@@ -1447,9 +1355,6 @@ fn tool_command_args(
     } else {
         args
     };
-    if launch_uses_chrome(launch) {
-        rows.push(("Chrome", CheckResult::Info(CHROME_HINT.into())));
-    }
     ([launch.leading_args.as_slice(), args].concat(), rows)
 }
 
@@ -1593,9 +1498,8 @@ pub(crate) fn zellij_config_source(
 /// if zellij or the layout is missing the tool starts directly and the row
 /// is a WARN. A missing project config falls back to the global one (WARN).
 ///
-/// A direct Claude Code start gets the allow-listed `run_target.tool_args`
-/// (see [`CLAUDE_TOOL_ARGS`]); in the zellij workspace the layout carries
-/// the pane command instead.
+/// `run_target.tool_args` are never passed (see [`ignored_tool_args`]); in
+/// the zellij workspace the layout carries the pane command.
 fn resolve_launch(
     cli_tool: Option<&str>,
     configured_default: Option<&str>,
@@ -1627,10 +1531,10 @@ fn resolve_launch(
         RowLevel::Info
     };
     let direct = |row: (RowLevel, String), summary: String| {
-        let (leading_args, ignored_tool_args) = split_tool_args(&tool, run_target);
+        let ignored_tool_args = ignored_tool_args(&tool, run_target);
         Launch {
             tool: tool.clone(),
-            leading_args,
+            leading_args: Vec::new(),
             row,
             summary,
             workspace: false,
@@ -4687,31 +4591,16 @@ mod tests {
     }
 
     #[test]
-    fn test_launch_plain_claude_gets_allowed_tool_args() {
-        let dir = with_layout("tool-args-plain");
-        let t = with_args(target("claude", Some("none"), None), &["--chrome"]);
-        let l = launch(None, Some(&t), &dir, true);
-        assert_eq!(l.tool, "claude");
-        assert_eq!(l.leading_args, vec!["--chrome".to_string()]);
-        assert!(!l.workspace);
-        assert!(l.ignored_tool_args.is_empty());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_launch_drops_tool_args_outside_the_allow_list() {
+    fn test_launch_passes_no_tool_args() {
         let dir = with_layout("tool-args-unknown");
         let t = with_args(
             target("claude", Some("none"), None),
-            &[
-                "--dangerously-skip-permissions",
-                "--chrome",
-                "--chrome",
-                "--model=x",
-            ],
+            &["--dangerously-skip-permissions", "--model=x", "--model=x"],
         );
         let l = launch(None, Some(&t), &dir, true);
-        assert_eq!(l.leading_args, vec!["--chrome".to_string()]);
+        assert_eq!(l.tool, "claude");
+        assert!(!l.workspace);
+        assert!(l.leading_args.is_empty());
         assert_eq!(
             l.ignored_tool_args,
             vec![
@@ -4719,41 +4608,34 @@ mod tests {
                 "--model=x".to_string()
             ]
         );
+        // zellij missing: the plain fallback passes none either.
+        let t = with_args(target("claude", Some("zellij"), Some(KDL)), &["--verbose"]);
+        let l = launch(None, Some(&t), &dir, false);
+        assert_eq!(l.tool, "claude");
+        assert!(l.leading_args.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn test_launch_zellij_workspace_ignores_tool_args() {
         let dir = with_layout("tool-args-zellij");
-        let t = with_args(target("claude", Some("zellij"), Some(KDL)), &["--chrome"]);
+        let t = with_args(target("claude", Some("zellij"), Some(KDL)), &["--verbose"]);
         let l = launch(None, Some(&t), &dir, true);
         assert_eq!(l.tool, "zellij");
         assert!(l.workspace);
-        assert!(!l.leading_args.contains(&"--chrome".to_string()));
+        assert!(!l.leading_args.contains(&"--verbose".to_string()));
         assert!(l.ignored_tool_args.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn test_launch_plain_fallback_keeps_tool_args() {
-        // zellij missing: Claude Code starts directly and keeps the flag.
-        let dir = with_layout("tool-args-fallback");
-        let t = with_args(target("claude", Some("zellij"), Some(KDL)), &["--chrome"]);
-        let l = launch(None, Some(&t), &dir, false);
-        assert_eq!(l.tool, "claude");
-        assert!(!l.workspace);
-        assert_eq!(l.leading_args, vec!["--chrome".to_string()]);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn test_tool_args_only_for_claude() {
-        let t = with_args(target("opencode", Some("none"), None), &["--chrome"]);
-        assert_eq!(split_tool_args("opencode", Some(&t)), (vec![], vec![]));
-        // --tool opencode over a claude target: no claude flags.
-        let t = with_args(target("claude", Some("none"), None), &["--chrome"]);
-        assert_eq!(split_tool_args("opencode", Some(&t)), (vec![], vec![]));
-        assert_eq!(split_tool_args("claude", None), (vec![], vec![]));
+        let t = with_args(target("opencode", Some("none"), None), &["--verbose"]);
+        assert!(ignored_tool_args("opencode", Some(&t)).is_empty());
+        // --tool opencode over a claude target: not reported for claude.
+        let t = with_args(target("claude", Some("none"), None), &["--verbose"]);
+        assert!(ignored_tool_args("opencode", Some(&t)).is_empty());
+        assert!(ignored_tool_args("claude", None).is_empty());
     }
 
     #[test]
@@ -4856,53 +4738,27 @@ mod tests {
         rows.iter().map(|(label, _)| *label).collect()
     }
 
-    const CHROME_PANE: &str = "layout {\n    pane command=\"sh\" name=\"claude\" {\n        args \"-c\" \"claude --chrome; zellij kill-session $ZELLIJ_SESSION_NAME\"\n    }\n}\n";
-
     #[test]
-    fn test_layout_starts_claude_with_chrome() {
-        assert!(layout_starts_claude_with_chrome(CHROME_PANE));
-        for kdl in [
-            "args \"-c\" \"claude --model x --chrome; zellij kill-session s\"",
-            "args \"-c\" \"exec claude  --chrome\"",
-            "args \"-c\" \"/usr/local/bin/claude --chrome && true\"",
-            "args \"-c\" \"FOO=1 claude --chrome\"",
-            "pane command=\"claude\" name=\"claude\" {\n    args \"--chrome\"\n}",
-        ] {
-            assert!(layout_starts_claude_with_chrome(kdl), "{kdl}");
-        }
-        for kdl in [
-            "args \"-c\" \"claude; zellij kill-session s\"",
-            "args \"-c\" \"claude; zellij --chrome\"",
-            "args \"-c\" \"claudette --chrome\"",
-            "pane command=\"sh\" name=\"claude\" { args \"--chrome\" }",
-            "pane command=\"claude\" { args \"--resume\" }\npane name=\"x\" { args \"--chrome\" }",
-        ] {
-            assert!(!layout_starts_claude_with_chrome(kdl), "{kdl}");
-        }
-    }
-
-    #[test]
-    fn test_command_args_plain_puts_tool_args_before_operator_args() {
+    fn test_command_args_plain_warns_about_ignored_tool_args() {
         let dir = with_layout("cmd-args-plain");
         let t = with_args(
             target("claude", Some("none"), None),
-            &["--chrome", "--dangerously-skip-permissions"],
+            &["--dangerously-skip-permissions"],
         );
         let l = launch(None, Some(&t), &dir, true);
         let (args, rows) = tool_command_args(&l, &strings(&["--resume", "abc"]));
-        assert_eq!(args, strings(&["--chrome", "--resume", "abc"]));
-        assert_eq!(row_labels(&rows), vec!["Tool args", "Chrome"]);
+        assert_eq!(args, strings(&["--resume", "abc"]));
+        assert_eq!(row_labels(&rows), vec!["Tool args"]);
         assert!(rows[0].1.is_warn());
         assert!(rows[0]
             .1
             .message()
             .contains("--dangerously-skip-permissions"));
-        assert!(rows[1].1.message().contains("experimental"));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn test_command_args_plain_without_chrome_has_no_rows() {
+    fn test_command_args_plain_without_tool_args_has_no_rows() {
         let dir = with_layout("cmd-args-none");
         let t = target("claude", Some("none"), None);
         let l = launch(None, Some(&t), &dir, true);
@@ -4917,44 +4773,11 @@ mod tests {
         let dir = with_layout("cmd-args-zellij");
         let t = target("claude", Some("zellij"), Some(KDL));
         let l = launch(None, Some(&t), &dir, true);
-        let (args, rows) = tool_command_args(&l, &strings(&["--chrome"]));
+        let (args, rows) = tool_command_args(&l, &strings(&["--verbose"]));
         assert_eq!(args, l.leading_args);
         assert_eq!(row_labels(&rows), vec!["Arguments"]);
         assert!(rows[0].1.is_warn());
         assert!(rows[0].1.message().contains("--plain"));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_command_args_zellij_chrome_from_layout() {
-        let dir = with_layout("cmd-args-zellij-chrome");
-        fs::write(dir.join(KDL), CHROME_PANE).unwrap();
-        let t = target("claude", Some("zellij"), Some(KDL));
-        let l = launch(None, Some(&t), &dir, true);
-        let (args, rows) = tool_command_args(&l, &[]);
-        assert_eq!(args, l.leading_args);
-        assert_eq!(row_labels(&rows), vec!["Chrome"]);
-        assert_eq!(rows[0].1.message(), CHROME_HINT);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_start_uses_chrome_follows_the_workspace_choice() {
-        let dir = with_layout("chrome-choice");
-        fs::write(dir.join(KDL), CHROME_PANE).unwrap();
-        let zellij = target("claude", Some("zellij"), Some(KDL));
-        assert!(start_uses_chrome(Some(&zellij), None, &dir, &host(true)));
-        // `[run] workspace = "none"`: the layout's flag does not apply; an
-        // older backend sends no tool_args for a zellij project.
-        let plain = Some(("none", WorkspaceSource::LocalConfig));
-        assert!(!start_uses_chrome(Some(&zellij), plain, &dir, &host(true)));
-        // zellij missing: plain fallback, again without tool_args.
-        assert!(!start_uses_chrome(Some(&zellij), None, &dir, &host(false)));
-        let none = with_args(target("claude", Some("none"), None), &["--chrome"]);
-        assert!(start_uses_chrome(Some(&none), None, &dir, &host(true)));
-        let opencode = with_args(target("opencode", Some("none"), None), &["--chrome"]);
-        assert!(!start_uses_chrome(Some(&opencode), None, &dir, &host(true)));
-        assert!(!start_uses_chrome(None, None, &dir, &host(true)));
         let _ = fs::remove_dir_all(&dir);
     }
 

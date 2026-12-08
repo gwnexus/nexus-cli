@@ -1037,10 +1037,10 @@ fn test_inference_token_issue_request_with_ceiling() {
 #[test]
 fn test_run_target_tool_args() {
     let t: RunTarget = serde_json::from_str(
-        r#"{"tool": "claude", "workspace": "none", "tool_args": ["--chrome"]}"#,
+        r#"{"tool": "claude", "workspace": "none", "tool_args": ["--verbose"]}"#,
     )
     .unwrap();
-    assert_eq!(t.tool_args, vec!["--chrome"]);
+    assert_eq!(t.tool_args, vec!["--verbose"]);
     // Older backends omit the field; it is not written back when empty.
     let t: RunTarget = serde_json::from_str(r#"{"tool": "claude"}"#).unwrap();
     assert!(t.tool_args.is_empty());
