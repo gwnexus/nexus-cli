@@ -733,8 +733,15 @@ read), `nexus pull` writes the files and warns, and `nexus run` and
 binding in the project setup guide (Retry binding) or choose another
 execution path in the project settings; the next `nexus run` (or, with
 `--no-db`, the next `nexus pull`) sees the open gate and starts. There is no
-override. Other execution paths, and backends that do not report a start
-gate, are not affected.
+override. The refusal quotes the backend's own message and hint when the
+run could ask it. Other execution paths, and backends that do not report a
+start gate, are not affected.
+
+The check fails closed: a linked workspace whose last pull predates the
+start gate has none recorded, and an offline start (`--no-db`, or Nexus not
+reachable) is refused until `nexus pull` or an online `nexus run` records
+one. Since the execution path is not known offline either, this applies once
+to every such project.
 
 **Claude Code check.** For Claude Code projects (and `--tool claude`),
 `nexus run` checks before anything starts that `claude` is installed and

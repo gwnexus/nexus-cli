@@ -633,7 +633,7 @@ pub async fn run(
     let agentic_root = super::run::resolve_agentic_root(&workspace);
     let project_id = config::resolve_project_id(None, Some(&workspace))?;
     // A lane runs on the gateway: the last pulled start gate applies.
-    super::start_gate::refuse_blocked_start(config::load_start_gate(Some(&workspace)).as_ref())?;
+    super::start_gate::refuse_blocked_start(super::start_gate::cached(&workspace).as_ref(), &[])?;
     let lookup = lane_for(api_url, &workspace, &agentic_root, &project_id, slug).await;
     let cache = lookup.cache.unwrap_or_default();
     let Some(actor) = cache.actors.iter().find(|a| a.slug == slug) else {

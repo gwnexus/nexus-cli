@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **The start gate fails closed.** A linked workspace with no start gate recorded (last pulled by an earlier nexus) refuses an offline `nexus run` or `nexus actors run` (`--no-db`, or Nexus not reachable) and asks for `nexus pull`; an online `nexus run` asks Nexus and records the answer. An answer from a backend that does not report a start gate is now recorded as not blocked, so such projects still start offline. A refused start quotes the backend's own message and hint (`gateway_binding_open`, `gateway_start_unverified`) when the run could ask it.
+
 ### Removed
 - **The `--chrome` launch handling.** The browser tool is now a per-user hub setting delivered through the generated Claude Code settings and `.mcp.json`, and the backend no longer sends `--chrome`. `nexus run` no longer passes `run_target.tool_args` to Claude Code (an entry a backend still sends is shown as ignored in the `Tool args` warning), and the `Chrome` pre-launch row, the claude info line in `nexus doctor` and its `claude_chrome` JSON field are gone. Layouts are still started as written.
+
+### Tests
+- Unit and functional tests for the unknown start gate (offline refusal, online recovery, older backends) and the quoted backend message and hint.
 
 ## [0.53.0] - 2026-12-08
 
