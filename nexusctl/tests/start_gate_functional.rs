@@ -80,8 +80,47 @@ fn other_paths_and_older_backends_are_not_gated() {
             "{}",
             pulled.all()
         );
-        let out = run(&ws, &api, &[]);
-        out.assert_ok();
-        assert!(!out.all().contains(REFUSED), "{}", out.all());
+        // Offline first, from what the pull recorded (an older backend's
+        // answer counts as not blocked), so an online run cannot repair the
+        // cache before; then online.
+        for extra in [&["--no-db"][..], &[][..]] {
+            let out = run(&ws, &api, extra);
+            out.assert_ok();
+            assert!(!out.all().contains(REFUSED), "{}", out.all());
+        }
     }
+}
+
+/// A workspace last pulled by a nexus without the start gate has none
+/// recorded: an offline start fails closed, an online one asks Nexus.
+#[test]
+fn unknown_gate_fails_closed_offline() {
+    let (api, ws) = setup(&gateway(false, None));
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    let config = ws.read(".nexus/config.toml");
+    let mut skipping = false;
+    let stripped: Vec<&str> = config
+        .lines()
+        .filter(|line| {
+            if line.starts_with('[') {
+                skipping = line.trim() == "[project.start_gate]";
+            }
+            !skipping
+        })
+        .collect();
+    assert_ne!(
+        stripped.len(),
+        config.lines().count(),
+        "no gate recorded:\n{config}"
+    );
+    ws.write(".nexus/config.toml", &(stripped.join("\n") + "\n"));
+
+    let out = run(&ws, &api, &["--no-db"]);
+    assert!(!out.ok, "run started with an unknown gate:\n{}", out.all());
+    out.assert_contains(REFUSED)
+        .assert_contains("Run `nexus pull`");
+
+    run(&ws, &api, &[]).assert_ok();
+    // The online run recorded the answer.
+    run(&ws, &api, &["--no-db"]).assert_ok();
 }

@@ -1480,11 +1480,11 @@ pub async fn run_with_root_hook(
                     "  warning: the cached run target in .nexus/config.toml was not updated; nexus run may use an old one offline: {e}"
                 );
             }
-            // An older backend sends no start gate: the cache is cleared.
+            // An older backend sends no start gate: recorded as not blocked.
             if let Err(e) = nexus_core::config::update_start_gate(
                 Some(&workspace),
                 &project_id,
-                af_export.start_gate.as_ref(),
+                Some(&super::start_gate::answered(af_export.start_gate.clone())),
             ) {
                 eprintln!(
                     "  warning: the cached start gate in .nexus/config.toml was not updated: {e}"
