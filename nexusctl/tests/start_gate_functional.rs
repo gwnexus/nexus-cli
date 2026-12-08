@@ -80,9 +80,10 @@ fn other_paths_and_older_backends_are_not_gated() {
             "{}",
             pulled.all()
         );
-        // Online, and offline from what the pull recorded (an older
-        // backend's answer counts as not blocked).
-        for extra in [&[][..], &["--no-db"][..]] {
+        // Offline first, from what the pull recorded (an older backend's
+        // answer counts as not blocked), so an online run cannot repair the
+        // cache before; then online.
+        for extra in [&["--no-db"][..], &[][..]] {
             let out = run(&ws, &api, extra);
             out.assert_ok();
             assert!(!out.all().contains(REFUSED), "{}", out.all());
