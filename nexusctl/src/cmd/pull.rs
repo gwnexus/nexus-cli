@@ -1483,6 +1483,7 @@ pub async fn run_with_root_hook(
             // An older backend sends no start gate: the cache is cleared.
             if let Err(e) = nexus_core::config::update_start_gate(
                 Some(&workspace),
+                &project_id,
                 af_export.start_gate.as_ref(),
             ) {
                 eprintln!(

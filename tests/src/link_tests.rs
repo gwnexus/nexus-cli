@@ -517,6 +517,49 @@ fn test_run_target_roundtrip() {
 }
 
 #[test]
+fn test_start_gate_cached_only_for_the_linked_project() {
+    use nexus_core::api::StartGate;
+    use nexus_core::config::{load_start_gate, update_start_gate};
+    let id = "11111111-2222-4333-8444-555555555555";
+    let dir = temp_dir("start-gate-project");
+    let config = ProjectConfig {
+        project: Some(ProjectInfo {
+            id: id.to_string(),
+            name: "Gateway Project".to_string(),
+            slug: "gateway-project".to_string(),
+            agent_owner: None,
+            run_target: None,
+            start_gate: None,
+        }),
+        mcp: None,
+        mcp_extra: None,
+        plugins: None,
+        config: None,
+        run: None,
+    };
+    save_project_config(Some(&dir), &config).unwrap();
+    let blocked = StartGate {
+        blocked: true,
+        path: Some("nexus_gateway".to_string()),
+        reason: Some("gateway_binding_open".to_string()),
+    };
+    // Another project's gate (a pull with --project-id) is not cached.
+    let other = "99999999-2222-4333-8444-555555555555";
+    assert!(!update_start_gate(Some(&dir), other, Some(&blocked)).unwrap());
+    assert_eq!(load_start_gate(Some(&dir)), None);
+
+    assert!(update_start_gate(Some(&dir), id, Some(&blocked)).unwrap());
+    assert_eq!(load_start_gate(Some(&dir)), Some(blocked.clone()));
+    assert!(!update_start_gate(Some(&dir), id, Some(&blocked)).unwrap());
+    // Another project cannot clear it either.
+    assert!(!update_start_gate(Some(&dir), other, None).unwrap());
+    assert_eq!(load_start_gate(Some(&dir)), Some(blocked));
+    // An older backend without the field clears it.
+    assert!(update_start_gate(Some(&dir), id, None).unwrap());
+    assert_eq!(load_start_gate(Some(&dir)), None);
+}
+
+#[test]
 fn test_pull_cache_updates_preserve_local_run_workspace() {
     // `nexus pull` rewrites agent_owner / run_target in config.toml; the
     // personal `[run] workspace` preference must survive.

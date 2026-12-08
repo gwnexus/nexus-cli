@@ -822,12 +822,14 @@ pub fn update_run_target(
     Ok(true)
 }
 
-/// Cache the backend's `start_gate` in `.nexus/config.toml` (`None` clears
-/// it, e.g. after a backend without the field answered). No-op when nothing
-/// is linked or the cached value already matches. Returns `true` when the
-/// file was rewritten.
+/// Cache the start gate the backend sent for `project_id` in
+/// `.nexus/config.toml` (`None` clears it, e.g. after a backend without the
+/// field answered). No-op when nothing is linked, another project is linked
+/// (a pull with `--project-id`), or the cached value already matches.
+/// Returns `true` when the file was rewritten.
 pub fn update_start_gate(
     from: Option<&std::path::Path>,
+    project_id: &str,
     start_gate: Option<&crate::api::StartGate>,
 ) -> Result<bool, Error> {
     let Some(mut pc) = load_project_config(from)? else {
@@ -836,7 +838,7 @@ pub fn update_start_gate(
     let Some(project) = pc.project.as_mut() else {
         return Ok(false);
     };
-    if project.start_gate.as_ref() == start_gate {
+    if project.id != project_id || project.start_gate.as_ref() == start_gate {
         return Ok(false);
     }
     project.start_gate = start_gate.cloned();

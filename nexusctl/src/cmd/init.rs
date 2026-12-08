@@ -855,13 +855,20 @@ fn create_nexus_dir(
                         .project
                         .as_ref()
                         .and_then(|p| p.agent_owner.clone());
+                    // A rename keeps the cached start gate: no backend may
+                    // be asked to refresh it. Another project drops it.
+                    let cached_gate = existing
+                        .project
+                        .as_ref()
+                        .filter(|p| p.id == id)
+                        .and_then(|p| p.start_gate.clone());
                     existing.project = Some(config::ProjectInfo {
                         id: id.to_string(),
                         name: project_name.to_string(),
                         slug: String::new(),
                         agent_owner: cached_owner,
                         run_target: None,
-                        start_gate: None,
+                        start_gate: cached_gate,
                     });
                     config::save_project_config(Some(target), &existing)?;
                 }

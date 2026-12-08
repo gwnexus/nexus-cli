@@ -390,6 +390,7 @@ pub async fn run(
                         // Nonfatal: the fresh answer decides this run anyway.
                         let _ = config::update_start_gate(
                             Some(&workspace),
+                            &project_id,
                             af_export.start_gate.as_ref(),
                         );
                         fresh_start_gate = Some(af_export.start_gate);
