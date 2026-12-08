@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-08
+
 ### Added
 - **`nexus push` no longer overwrites workspace fork changes made since the last pull.** `nexus pull` (and `nexus init`) records the fork it synced with, its id and content revision, in `.nexus/workspace-base.json` (git-excluded, removed by `nexus deinit`), and `nexus push` sends it as base. When the fork was edited in the hub or replaced by a push from another machine since, the hub refuses the push: nothing is sent or retried, and the message names the active fork, whether it was edited in the hub or pushed from another machine and when, and the two ways on (`nexus pull` first, or `nexus push --force`). `--dry-run` already warns about it. A pull that keeps the local version of a file the fork changed keeps the previous base and says so. A successful push records the new fork as base and the pushed files as synced, so a second push without a pull in between works instead of reporting the own push as a backend change. Without a recorded base (last pull by an older `nexus`) the push goes without the check and says so; hubs without fork revisions keep the previous behavior. A pending blueprint update reported by the hub after a push is pointed out.
 - **`nexus push --force`** replaces the active fork even if it changed since the last pull, after a confirmation unless `--yes` is given or the session is non-interactive. It does not settle a file changed locally and in the hub; such a push stops with a hint instead of reporting nothing to push.
