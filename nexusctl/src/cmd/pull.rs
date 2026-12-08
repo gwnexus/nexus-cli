@@ -1480,6 +1480,25 @@ pub async fn run_with_root_hook(
                     "  warning: the cached run target in .nexus/config.toml was not updated; nexus run may use an old one offline: {e}"
                 );
             }
+            // An older backend sends no start gate: the cache is cleared.
+            if let Err(e) = nexus_core::config::update_start_gate(
+                Some(&workspace),
+                af_export.start_gate.as_ref(),
+            ) {
+                eprintln!(
+                    "  warning: the cached start gate in .nexus/config.toml was not updated: {e}"
+                );
+            }
+            if let Some(message) = af_export
+                .start_gate
+                .as_ref()
+                .and_then(super::start_gate::blocked_message)
+            {
+                println!(
+                    "   {} nexus run is blocked for this project: {message}",
+                    style("!").bold().yellow()
+                );
+            }
         }
 
         let plugin_mcp_servers = af_export_result

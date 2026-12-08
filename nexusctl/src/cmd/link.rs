@@ -100,6 +100,7 @@ pub async fn link(api_url: &str, project_id: Option<&str>) -> anyhow::Result<()>
             .clone()
             .filter(|v| !v.is_empty()),
         run_target: None,
+        start_gate: None,
     };
 
     // Load existing config or create new

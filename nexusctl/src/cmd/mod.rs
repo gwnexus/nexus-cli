@@ -43,6 +43,7 @@ pub(crate) mod run;
 pub(crate) mod shadow;
 mod shadow_guard;
 mod skills_cmd;
+mod start_gate;
 pub(crate) mod stash;
 mod state_cmd;
 pub(crate) mod sync;

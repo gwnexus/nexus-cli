@@ -861,6 +861,7 @@ fn create_nexus_dir(
                         slug: String::new(),
                         agent_owner: cached_owner,
                         run_target: None,
+                        start_gate: None,
                     });
                     config::save_project_config(Some(target), &existing)?;
                 }
