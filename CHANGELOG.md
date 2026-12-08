@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - **The `--chrome` launch handling.** The browser tool is now a per-user hub setting delivered through the generated Claude Code settings and `.mcp.json`, and the backend no longer sends `--chrome`. `nexus run` no longer passes `run_target.tool_args` to Claude Code (an entry a backend still sends is shown as ignored in the `Tool args` warning), and the `Chrome` pre-launch row, the claude info line in `nexus doctor` and its `claude_chrome` JSON field are gone. Layouts are still started as written.
 
+### Fixed
+- **The devbox restart of `nexus run` explains its wait and keeps the shell.** Before `nexus run` restarts itself in devbox it says that devbox first checks or installs its packages, which can take minutes, so the silent `Ensuring packages are installed` phase no longer looks like a hang. When `devbox run` starts the restarted run without `SHELL`, zellij and the tool get the shell of the original run instead of falling back to `/bin/sh`.
+
 ### Tests
 - Unit and functional tests for the unknown start gate (offline refusal, online recovery, older backends) and the quoted backend message and hint.
 

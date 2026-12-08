@@ -1669,6 +1669,34 @@ fn claude_preflight(skip: bool) -> anyhow::Result<()> {
 /// the restart a second time.
 const DEVBOX_RESTART_ENV: &str = "NEXUS_DEVBOX_RESTART";
 
+/// The login shell of the run that restarted itself in devbox. `devbox run`
+/// can start the script without `SHELL`; zellij then opens its panes with
+/// `/bin/sh` instead of the operator's shell.
+const DEVBOX_OUTER_SHELL_ENV: &str = "NEXUS_DEVBOX_OUTER_SHELL";
+
+/// The `SHELL` to give the started tool: the outer run's shell when this run
+/// was restarted in devbox and `SHELL` got lost on the way; `None` otherwise.
+fn restored_shell(
+    restarted: bool,
+    shell: Option<std::ffi::OsString>,
+    outer: Option<std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    let missing = shell.is_none_or(|s| s.is_empty());
+    (restarted && missing)
+        .then_some(outer)
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+
+/// [`restored_shell`] for this process.
+fn shell_for_tool() -> Option<std::ffi::OsString> {
+    restored_shell(
+        env::var_os(DEVBOX_RESTART_ENV).is_some(),
+        env::var_os("SHELL"),
+        env::var_os(DEVBOX_OUTER_SHELL_ENV),
+    )
+}
+
 /// The preflight "Devbox shell" row; `None` for a workspace without
 /// `devbox.json` outside any devbox shell.
 fn devbox_shell_row(
@@ -1722,6 +1750,9 @@ fn devbox_restart_command(
         .arg(exe)
         .args(args)
         .env(DEVBOX_RESTART_ENV, "1");
+    if let Some(shell) = env::var_os("SHELL").filter(|s| !s.is_empty()) {
+        cmd.env(DEVBOX_OUTER_SHELL_ENV, shell);
+    }
     cmd
 }
 
@@ -1738,6 +1769,11 @@ fn restart_in_devbox(workspace: &Path) -> anyhow::Result<()> {
             .map(|a| a.to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ")
+    );
+    println!(
+        "   {} devbox prepares the environment first: checking or installing its packages can \
+         take several minutes (first start, or after devbox.json changed). Ctrl+C aborts.",
+        style("~").bold().cyan()
     );
     let mut cmd = devbox_restart_command(workspace, &exe, &args);
     #[cfg(unix)]
@@ -2431,8 +2467,12 @@ impl Drop for RawModeGuard {
 
 /// Spawn the tool as a child process, wait for exit, return exit code.
 fn spawn_tool(tool: &str, args: &[String]) -> anyhow::Result<i32> {
-    let mut child = std::process::Command::new(tool)
-        .args(args)
+    let mut command = std::process::Command::new(tool);
+    command.args(args);
+    if let Some(shell) = shell_for_tool() {
+        command.env("SHELL", shell);
+    }
+    let mut child = command
         .spawn()
         .with_context(|| format!("failed to launch '{tool}'"))?;
 
@@ -2465,7 +2505,12 @@ fn exec_tool(tool: &str, args: &[String]) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let err = std::process::Command::new(tool).args(args).exec();
+        let mut command = std::process::Command::new(tool);
+        command.args(args);
+        if let Some(shell) = shell_for_tool() {
+            command.env("SHELL", shell);
+        }
+        let err = command.exec();
         Err(err).with_context(|| format!("failed to exec '{tool}'"))
     }
 
@@ -4699,6 +4744,27 @@ mod tests {
         ] {
             assert!(!offers_devbox_restart(&state, true, true, false, false));
         }
+    }
+
+    #[test]
+    fn test_restored_shell_only_after_a_devbox_restart_without_shell() {
+        let some = |s: &str| Some(std::ffi::OsString::from(s));
+        assert_eq!(
+            restored_shell(true, None, some("/bin/zsh")),
+            some("/bin/zsh")
+        );
+        assert_eq!(
+            restored_shell(true, some(""), some("/bin/zsh")),
+            some("/bin/zsh")
+        );
+        // SHELL kept, no restart, or no outer shell: nothing is changed.
+        assert_eq!(
+            restored_shell(true, some("/bin/bash"), some("/bin/zsh")),
+            None
+        );
+        assert_eq!(restored_shell(false, None, some("/bin/zsh")), None);
+        assert_eq!(restored_shell(true, None, None), None);
+        assert_eq!(restored_shell(true, None, some("")), None);
     }
 
     #[test]

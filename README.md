@@ -723,7 +723,12 @@ runs the devbox init hook and exports the shell's variables. `-y` answers
 only when `devbox.json` is on disk as approved by `nexus pull`; otherwise
 the question is asked, since its init hooks run in the new shell. After that run
 ends you are back in your original shell. The restarted run never asks
-again (`NEXUS_DEVBOX_RESTART=1`), and `--dry-run` never asks.
+again (`NEXUS_DEVBOX_RESTART=1`), and `--dry-run` never asks. Before the
+restart `nexus run` says that devbox first checks or installs its packages,
+which can take minutes on the first start or after `devbox.json` changed.
+When `devbox run` starts the restarted run without `SHELL`, the tool and
+zellij get the shell of the original run (`NEXUS_DEVBOX_OUTER_SHELL`), so
+the zellij panes do not fall back to `/bin/sh`.
 
 **Start gate.** A project on the Nexus Gateway path needs a confirmed payer
 before an agent starts on it. While the backend reports the start as
