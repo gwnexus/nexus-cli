@@ -131,8 +131,12 @@ fn scaffold_entries(
 
 /// Entries of Nexus-internal state, removed whole at the top of an agentic
 /// root: records, locks and generated output nobody edits.
-const NEXUS_STATE_ENTRIES: &[&str] =
-    &["generated", "sync-manifest.json", "sync-manifest.json.lock"];
+const NEXUS_STATE_ENTRIES: &[&str] = &[
+    "generated",
+    "sync-manifest.json",
+    "sync-manifest.json.lock",
+    "workspace-base.json",
+];
 
 /// Plan the entries below an agentic root (`.nexus/` or an alternate one):
 /// Nexus state goes whole; a file goes when it is what Nexus recorded, or
@@ -874,6 +878,7 @@ mod tests {
             ".nexus/notes.md",
             ".nexus/skills/a/SKILL.md",
             ".nexus/sync-manifest.json",
+            ".nexus/workspace-base.json",
         ] {
             fs::write(dir.join(f), "x").unwrap();
         }
@@ -909,6 +914,7 @@ mod tests {
                 ".nexus/generated",
                 ".nexus/skills/a/SKILL.md",
                 ".nexus/sync-manifest.json",
+                ".nexus/workspace-base.json",
             ]
         );
         assert_eq!(

@@ -328,6 +328,7 @@ fn refuse_projection(e: &Entry) -> Option<String> {
 /// sync (`af_sync` push); devbox changes become a workspace fork (as before,
 /// including `--name`, `--dry-run`, `--adopt-local`). Projection files are
 /// refused with the setting to change instead.
+#[allow(clippy::too_many_arguments)]
 pub async fn push(
     api_url: &str,
     cli_project_id: Option<&str>,
@@ -335,6 +336,8 @@ pub async fn push(
     fork_name: Option<&str>,
     dry_run: bool,
     adopt_local: bool,
+    force: bool,
+    assume_yes: bool,
 ) -> anyhow::Result<()> {
     if adopt_local {
         return super::push::run(
@@ -346,6 +349,8 @@ pub async fn push(
             &[],
             None,
             false,
+            force,
+            assume_yes,
         )
         .await;
     }
@@ -416,6 +421,13 @@ pub async fn push(
         );
     }
 
+    // `--force` replaces a changed fork; it never settles a file changed
+    // locally and in the backend, also not next to other changes.
+    if force && selected.iter().any(|e| e.state == State::Conflict) {
+        anyhow::bail!(
+            "push stopped: --force does not apply to files changed locally and in the backend; resolve them first (nexus diff, then edit, nexus reset or nexus pull --force); nothing was pushed"
+        );
+    }
     if agent_files.is_empty() && !workspace_changes {
         println!("{} Nothing to push.", style("OK").bold().green());
         return Ok(());
@@ -447,6 +459,8 @@ pub async fn push(
             &include_named,
             selection.as_deref(),
             true,
+            force,
+            assume_yes,
         )
         .await?;
     }

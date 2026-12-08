@@ -2112,6 +2112,41 @@ pub async fn run_with_root_hook(
                 if let Some(notice) = export.meta.shadow_notice() {
                     println!("   {} {}", style("i").bold().blue(), notice);
                 }
+                // The fork the workspace is now synced with: the base the
+                // next push is checked against. Not while a file the fork
+                // changed kept its local version: a push would replace
+                // that change without the check.
+                let fork_files: Vec<(String, String)> =
+                    std::iter::once(("devbox.json".to_string(), export.devbox_json.clone()))
+                        .chain(
+                            export
+                                .scripts
+                                .iter()
+                                .map(|s| (s.path.clone(), s.body.clone())),
+                        )
+                        .collect();
+                let diverged = {
+                    let (ws, records) = (workspace.clone(), manifest.clone());
+                    tokio::task::spawn_blocking(move || {
+                        diverged_from_fork(&ws, &records, &fork_files)
+                    })
+                    .await?
+                };
+                // Without a revision there is no base to keep: it goes.
+                if diverged.is_empty() || export.fork_revision.is_none() {
+                    super::fork_base::record_or_warn(
+                        &workspace,
+                        &project_id,
+                        export.fork_id.as_deref(),
+                        export.fork_revision.as_deref(),
+                    );
+                } else {
+                    println!(
+                        "   {} {} kept a local version while the fork changed it: nexus push stays checked against the previous pull and is refused until that is resolved (nexus diff, then edit, nexus reset or nexus pull --force)",
+                        style("i").bold().blue(),
+                        diverged.join(", ")
+                    );
+                }
             }
             Err(e) => {
                 let msg = format!("{}", e);
@@ -2120,6 +2155,7 @@ pub async fn run_with_root_hook(
                         "   {} No workspace fork assigned to this project.",
                         style("·").dim()
                     );
+                    super::fork_base::record_or_warn(&workspace, &project_id, None, None);
                     v2_ok = true; // Not an error, just no fork
                 } else {
                     println!(
@@ -2135,6 +2171,15 @@ pub async fn run_with_root_hook(
         if !v2_ok {
             match client.export_workspace(&project_id).await {
                 Ok(ws_export) => {
+                    // The legacy export carries no fork revision, which does
+                    // not tell whether the hub has them: a recorded base
+                    // stays as it was.
+                    if matches!(super::fork_base::load(&workspace, &project_id), Ok(Some(_))) {
+                        println!(
+                            "   {} Workspace pulled through the legacy export: nexus push stays checked against the fork of the previous pull",
+                            style("i").bold().blue()
+                        );
+                    }
                     // Check if workspace provisioning is explicitly disabled
                     if ws_export.workspace_provisioning_enabled == Some(false) {
                         println!(
@@ -2505,6 +2550,36 @@ fn is_pull_managed(workspace: &Path, target_path: &str, manifest: &serde_json::V
 // ---------------------------------------------------------------------------
 // Workspace files (devbox.json, scripts/devbox/**)
 // ---------------------------------------------------------------------------
+
+/// Fork files the fork changed since the last pull (`manifest`: the records
+/// before it) whose local copy did not take that version: kept as edited,
+/// committed, tracked, unreadable or refused. A push from such a workspace
+/// would replace the fork's change.
+fn diverged_from_fork(
+    workspace: &Path,
+    manifest: &serde_json::Value,
+    files: &[(String, String)],
+) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(rel, body)| {
+            // A path the pull refuses to write (outside the workspace, into
+            // `.git`, a device) is never read and never took the fork version.
+            if !readable_inside(workspace, rel) {
+                return true;
+            }
+            let local = fs::read_to_string(workspace.join(rel)).ok();
+            if local.is_some_and(|l| nexus_core::hash::text_equivalent(&l, body)) {
+                return false;
+            }
+            // The fork version is the one recorded before: unchanged there,
+            // the local difference is the operator's own change.
+            !super::ccx::sync_manifest_hash(manifest, rel)
+                .is_some_and(|r| nexus_core::hash::hash_matches_text(&r, body))
+        })
+        .map(|(rel, _)| rel.to_string())
+        .collect()
+}
 
 /// What happened to workspace files during one pull, for the summary.
 #[derive(Debug, Default)]
@@ -6011,6 +6086,23 @@ pub fn write_tasks(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn test_diverged_from_fork_never_reads_refused_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        fs::write(ws.join("devbox.json"), "{}\n").unwrap();
+        let manifest = serde_json::json!({});
+        let files = vec![
+            ("devbox.json".to_string(), "{}\n".to_string()),
+            ("../outside.sh".to_string(), "x".to_string()),
+            (".git/config".to_string(), "x".to_string()),
+        ];
+        assert_eq!(
+            diverged_from_fork(ws, &manifest, &files),
+            vec!["../outside.sh", ".git/config"]
+        );
+    }
     use super::*;
 
     #[cfg(unix)]
