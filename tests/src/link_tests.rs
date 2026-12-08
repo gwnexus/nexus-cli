@@ -35,6 +35,7 @@ fn test_save_and_load_project_config() {
             slug: "my-nexus-project".to_string(),
             agent_owner: None,
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -78,6 +79,7 @@ fn test_save_project_config_creates_nexus_dir() {
             slug: "test".to_string(),
             agent_owner: None,
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -124,6 +126,7 @@ fn test_remove_project_section() {
             slug: "removal-target".to_string(),
             agent_owner: None,
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -206,6 +209,7 @@ fn test_resolve_project_id_from_config() {
             slug: "test-project".to_string(),
             agent_owner: None,
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -235,6 +239,7 @@ fn test_resolve_project_id_with_flag_override() {
             slug: "config-proj".to_string(),
             agent_owner: None,
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -286,6 +291,7 @@ fn test_resolve_project_id_skips_empty_cli_flag() {
             slug: "real".to_string(),
             agent_owner: None,
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -315,6 +321,7 @@ fn test_resolve_project_id_skips_empty_config_id() {
             slug: "empty".to_string(),
             agent_owner: None,
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -347,6 +354,7 @@ fn test_project_config_toml_content() {
             slug: "content-check".to_string(),
             agent_owner: None,
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -384,6 +392,7 @@ fn test_save_overwrites_existing_config() {
             slug: "first".to_string(),
             agent_owner: None,
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -401,6 +410,7 @@ fn test_save_overwrites_existing_config() {
             slug: "second".to_string(),
             agent_owner: None,
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -438,6 +448,7 @@ fn test_agent_owner_roundtrip() {
             slug: "claude-project".to_string(),
             agent_owner: None,
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -474,6 +485,7 @@ fn test_run_target_roundtrip() {
             slug: "claude-project".to_string(),
             agent_owner: Some("claude-cli".to_string()),
             run_target: None,
+            start_gate: None,
         }),
         mcp: None,
         mcp_extra: None,
@@ -502,6 +514,49 @@ fn test_run_target_roundtrip() {
     // An older backend without run_target clears the cache.
     assert!(update_run_target(Some(&dir), None).unwrap());
     assert_eq!(load_run_target(Some(&dir)), None);
+}
+
+#[test]
+fn test_start_gate_cached_only_for_the_linked_project() {
+    use nexus_core::api::StartGate;
+    use nexus_core::config::{load_start_gate, update_start_gate};
+    let id = "11111111-2222-4333-8444-555555555555";
+    let dir = temp_dir("start-gate-project");
+    let config = ProjectConfig {
+        project: Some(ProjectInfo {
+            id: id.to_string(),
+            name: "Gateway Project".to_string(),
+            slug: "gateway-project".to_string(),
+            agent_owner: None,
+            run_target: None,
+            start_gate: None,
+        }),
+        mcp: None,
+        mcp_extra: None,
+        plugins: None,
+        config: None,
+        run: None,
+    };
+    save_project_config(Some(&dir), &config).unwrap();
+    let blocked = StartGate {
+        blocked: true,
+        path: Some("nexus_gateway".to_string()),
+        reason: Some("gateway_binding_open".to_string()),
+    };
+    // Another project's gate (a pull with --project-id) is not cached.
+    let other = "99999999-2222-4333-8444-555555555555";
+    assert!(!update_start_gate(Some(&dir), other, Some(&blocked)).unwrap());
+    assert_eq!(load_start_gate(Some(&dir)), None);
+
+    assert!(update_start_gate(Some(&dir), id, Some(&blocked)).unwrap());
+    assert_eq!(load_start_gate(Some(&dir)), Some(blocked.clone()));
+    assert!(!update_start_gate(Some(&dir), id, Some(&blocked)).unwrap());
+    // Another project cannot clear it either.
+    assert!(!update_start_gate(Some(&dir), other, None).unwrap());
+    assert_eq!(load_start_gate(Some(&dir)), Some(blocked));
+    // An older backend without the field clears it.
+    assert!(update_start_gate(Some(&dir), id, None).unwrap());
+    assert_eq!(load_start_gate(Some(&dir)), None);
 }
 
 #[test]

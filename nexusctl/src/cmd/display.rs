@@ -89,6 +89,7 @@ mod tests {
                     slug: "nexus-cli".to_string(),
                     agent_owner: None,
                     run_target: None,
+                    start_gate: None,
                 }),
                 ..Default::default()
             },

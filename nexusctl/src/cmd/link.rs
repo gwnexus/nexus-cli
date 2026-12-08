@@ -90,6 +90,23 @@ pub async fn link(api_url: &str, project_id: Option<&str>) -> anyhow::Result<()>
         resp.projects[selection].clone()
     };
 
+    // Load existing config or create new
+    let mut project_config = config::load_project_config(None)?.unwrap_or(ProjectConfig {
+        project: None,
+        mcp: None,
+        mcp_extra: None,
+        plugins: None,
+        config: None,
+        run: None,
+    });
+    // Relinking the same project keeps its cached start gate (link does not
+    // fetch a new one); another project starts without one.
+    let start_gate = project_config
+        .project
+        .as_ref()
+        .filter(|p| p.id == selected_project.id)
+        .and_then(|p| p.start_gate.clone());
+
     // Write to .nexus/config.toml
     let project_info = ProjectInfo {
         id: selected_project.id.clone(),
@@ -100,17 +117,8 @@ pub async fn link(api_url: &str, project_id: Option<&str>) -> anyhow::Result<()>
             .clone()
             .filter(|v| !v.is_empty()),
         run_target: None,
+        start_gate,
     };
-
-    // Load existing config or create new
-    let mut project_config = config::load_project_config(None)?.unwrap_or(ProjectConfig {
-        project: None,
-        mcp: None,
-        mcp_extra: None,
-        plugins: None,
-        config: None,
-        run: None,
-    });
     project_config.project = Some(project_info);
     config::save_project_config(None, &project_config)?;
 

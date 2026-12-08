@@ -305,6 +305,8 @@ pub struct Backend {
     /// (fork id, content revision) of the active fork; `None` leaves the
     /// revision out (a backend without the push check), the fork is `fork-1`.
     pub fork: Option<(&'static str, &'static str)>,
+    /// `af_export.start_gate`; `None` leaves it out (an older backend).
+    pub start_gate: Option<serde_json::Value>,
 }
 
 impl Default for Backend {
@@ -319,6 +321,7 @@ impl Default for Backend {
             scripts: vec![],
             shadow: None,
             fork: None,
+            start_gate: None,
         }
     }
 }
@@ -348,6 +351,9 @@ impl Backend {
                                    "agentic_root": ".nexus", "agent_owner": self.owner});
         if let Some(level) = self.shadow {
             af_export["shadow"] = json!(level);
+        }
+        if let Some(gate) = &self.start_gate {
+            af_export["start_gate"] = gate.clone();
         }
         api.route("POST", "/api/mcp/agent-files#af_export", 200, af_export);
         let skills: Vec<_> = self

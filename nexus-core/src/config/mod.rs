@@ -462,6 +462,11 @@ pub struct ProjectInfo {
     /// `nexus pull`, so `nexus run --no-db` resolves the same start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_target: Option<crate::api::RunTarget>,
+
+    /// Cached `af_export.start_gate`, refreshed by `nexus pull` and
+    /// `nexus run`, so a start without the backend honors the last answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_gate: Option<crate::api::StartGate>,
 }
 
 /// Extra MCP server definition for `[mcp_extra.<name>]` in config.toml.
@@ -815,6 +820,38 @@ pub fn update_run_target(
     project.run_target = run_target.cloned();
     save_project_config(from, &pc)?;
     Ok(true)
+}
+
+/// Cache the start gate the backend sent for `project_id` in
+/// `.nexus/config.toml` (`None` clears it, e.g. after a backend without the
+/// field answered). No-op when nothing is linked, another project is linked
+/// (a pull with `--project-id`), or the cached value already matches.
+/// Returns `true` when the file was rewritten.
+pub fn update_start_gate(
+    from: Option<&std::path::Path>,
+    project_id: &str,
+    start_gate: Option<&crate::api::StartGate>,
+) -> Result<bool, Error> {
+    let Some(mut pc) = load_project_config(from)? else {
+        return Ok(false);
+    };
+    let Some(project) = pc.project.as_mut() else {
+        return Ok(false);
+    };
+    if project.id != project_id || project.start_gate.as_ref() == start_gate {
+        return Ok(false);
+    }
+    project.start_gate = start_gate.cloned();
+    save_project_config(from, &pc)?;
+    Ok(true)
+}
+
+/// Load the cached `start_gate` for the linked project, if known.
+pub fn load_start_gate(from: Option<&std::path::Path>) -> Option<crate::api::StartGate> {
+    load_linked_project(from)
+        .ok()
+        .flatten()
+        .and_then(|p| p.start_gate)
 }
 
 /// Load the cached `run_target` for the linked project, if known.

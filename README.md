@@ -738,6 +738,17 @@ the question is asked, since its init hooks run in the new shell. After that run
 ends you are back in your original shell. The restarted run never asks
 again (`NEXUS_DEVBOX_RESTART=1`), and `--dry-run` never asks.
 
+**Start gate.** A project on the Nexus Gateway path needs a confirmed payer
+before an agent starts on it. While the backend reports the start as
+blocked (the gateway key binding is still open, or the setup steps cannot be
+read), `nexus pull` writes the files and warns, and `nexus run` and
+`nexus actors run` stop with a non-zero exit and the reason. Finish the
+binding in the project setup guide (Retry binding) or choose another
+execution path in the project settings; the next `nexus run` (or, with
+`--no-db`, the next `nexus pull`) sees the open gate and starts. There is no
+override. Other execution paths, and backends that do not report a start
+gate, are not affected.
+
 **Claude Code check.** For Claude Code projects (and `--tool claude`),
 `nexus run` checks before anything starts that `claude` is installed and
 runnable: first on `PATH`, then in `~/.local/bin/claude` and

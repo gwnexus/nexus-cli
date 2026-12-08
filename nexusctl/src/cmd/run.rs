@@ -368,6 +368,9 @@ pub async fn run(
     // Code-signal report (at most once per 24 h), sent in the background
     // while the rest of the launch is prepared; awaited before the checks.
     let mut code_report = None;
+    // The backend's start gate from this run's export (`Some(None)`: an
+    // older backend sent none); `None` when the backend was not asked.
+    let mut fresh_start_gate: Option<Option<nexus_core::api::StartGate>> = None;
     if !no_db {
         if let Some(token) = resolve_token() {
             if let Ok(client) = NexusClient::new(api_url, Some(token)) {
@@ -384,6 +387,13 @@ pub async fn run(
                             agent_owner = Some(owner);
                         }
                         run_target = af_export.run_target;
+                        // Nonfatal: the fresh answer decides this run anyway.
+                        let _ = config::update_start_gate(
+                            Some(&workspace),
+                            &project_id,
+                            af_export.start_gate.as_ref(),
+                        );
+                        fresh_start_gate = Some(af_export.start_gate);
                         plugin_requirements = af_export.claude_plugin_requirements;
                         for (k, v) in af_export.plugin_env {
                             plugin_env.insert(k, v);
@@ -414,6 +424,11 @@ pub async fn run(
             }
         }
     }
+
+    // The freshest start gate decides: this run's export, else the last
+    // pulled one. No override: the backend lifts the block.
+    let start_gate = fresh_start_gate.unwrap_or_else(|| config::load_start_gate(Some(&workspace)));
+    super::start_gate::refuse_blocked_start(start_gate.as_ref())?;
 
     // ── 3. Load .env.nexus.local (secrets override plugin defaults) ─────────
     let secrets_map = untracked_env_file(&workspace.join(".env.nexus.local"));

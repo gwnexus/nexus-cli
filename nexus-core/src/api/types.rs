@@ -489,6 +489,10 @@ pub struct AgentFileExportResponse {
     /// decides.
     #[serde(default)]
     pub run_target: Option<RunTarget>,
+    /// Whether the backend allows an agent start for this project. `None` on
+    /// older backends; then nothing is gated.
+    #[serde(default)]
+    pub start_gate: Option<StartGate>,
     /// Per-caller workspace layout. Rendered for the calling user, so it is written to a
     /// git-excluded path and never committed. When present,
     /// `run_target.layout` points to `claude_workspace.path`.
@@ -859,6 +863,29 @@ pub struct RunTarget {
     /// `["--chrome"]`. The CLI passes only allow-listed entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_args: Vec<String>,
+}
+
+/// `af_export.start_gate`: `{ blocked, path, reason }`. `path` is the
+/// project's execution path (e.g. `nexus_gateway`); `reason` says why a
+/// start is blocked (`gateway_binding_open`, `setup_steps_unreadable`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartGate {
+    #[serde(default)]
+    pub blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Execution path whose blocked start gate refuses an agent start.
+pub const START_GATE_GATEWAY_PATH: &str = "nexus_gateway";
+
+impl StartGate {
+    /// A start on the gateway path the backend refuses.
+    pub fn blocks_gateway_start(&self) -> bool {
+        self.blocked && self.path.as_deref() == Some(START_GATE_GATEWAY_PATH)
+    }
 }
 
 /// `af_export.ccx`: identifies the CCX bundle revision being delivered.
