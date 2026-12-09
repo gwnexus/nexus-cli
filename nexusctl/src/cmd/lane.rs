@@ -635,7 +635,7 @@ pub async fn run(
     // A lane runs on the gateway: it needs a current answer from Nexus.
     let client = resolve_token().and_then(|t| NexusClient::new(api_url, Some(t)).ok());
     let answer = super::start_gate::ask(client.as_ref(), &project_id).await;
-    super::start_gate::record(&workspace, &project_id, &answer);
+    super::start_gate::record(&workspace, &project_id, &answer)?;
     super::start_gate::decide(super::start_gate::Start::Lane, &project_id, &answer, None)?;
     let lookup = lane_for(api_url, &workspace, &agentic_root, &project_id, slug).await;
     let cache = lookup.cache.unwrap_or_default();

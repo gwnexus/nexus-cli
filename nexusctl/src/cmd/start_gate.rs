@@ -84,11 +84,23 @@ pub(crate) async fn ask(client: Option<&NexusClient>, project_id: &str) -> Answe
 }
 
 /// Record a fresh answer for the linked project: a gate is cached, an answer
-/// without one clears the cache (it says nothing about the path). Nonfatal.
-pub(crate) fn record(workspace: &Path, project_id: &str, answer: &Answer) {
+/// without one clears the cache (it says nothing about the path).
+///
+/// A failed write refuses the start: the cache would keep a gate the answer
+/// replaced. Until `.nexus/config.toml` can be written again, an offline
+/// start still reads the last gate that could be recorded, and only a
+/// project on another path can start from it.
+pub(crate) fn record(workspace: &Path, project_id: &str, answer: &Answer) -> anyhow::Result<()> {
     if let Answer::Fresh(gate, _) = answer {
-        let _ = config::update_start_gate(Some(workspace), project_id, gate.as_ref());
+        if let Err(e) = config::update_start_gate(Some(workspace), project_id, gate.as_ref()) {
+            anyhow::bail!(
+                "agent start refused: the answer from Nexus could not be recorded in \
+                 .nexus/config.toml ({e}), so a later start could use an older one; make the \
+                 file writable and start again"
+            );
+        }
     }
+    Ok(())
 }
 
 /// The backend's own message and hint for a blocked start, one line each.
@@ -265,6 +277,36 @@ mod tests {
         );
         let err = refused(Start::Lane, &Answer::NotAsked, Some(&direct));
         assert!(err.contains("local lane"), "{err}");
+    }
+
+    #[test]
+    fn test_blocked_gate_without_a_path_is_refused() {
+        for path in [None, Some(String::new())] {
+            let g = StartGate {
+                blocked: true,
+                path,
+                reason: Some("gateway_binding_open".into()),
+                decided_at: None,
+            };
+            for start in [Start::Session, Start::Lane] {
+                assert!(refused(start, &fresh(g.clone()), None).contains("still open"));
+            }
+        }
+        // A blocked gate on another path does not gate a session.
+        let other = fresh(gate(true, "direct_provider", None));
+        assert_eq!(decide(Start::Session, ID, &other, None).unwrap(), None);
+    }
+
+    #[test]
+    fn test_failed_record_refuses_the_start() {
+        let dir = std::env::temp_dir().join(format!("nexus-gate-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".nexus/config.toml")).unwrap();
+        let answer = fresh(gate(false, "nexus_gateway", None));
+        let err = record(&dir, ID, &answer).unwrap_err().to_string();
+        assert!(err.contains("could not be recorded"), "{err}");
+        assert!(record(&dir, ID, &Answer::NotAsked).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

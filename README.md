@@ -748,7 +748,11 @@ project whose execution path is not known. The gate recorded in
 `.nexus/config.toml` by the last pull or online run only lets a project on
 another path (local or direct) start, with a line naming that path and when
 Nexus decided it. A local lane (`nexus actors run`) always runs on the
-gateway and always needs a current answer.
+gateway and always needs a current answer. A blocked gate that names no path
+counts as a gateway gate. When the answer cannot be recorded (an unwritable
+`.nexus/config.toml`), the start is refused, since a later offline start
+would read an older gate; until the file is writable again an offline start
+uses the last gate that could be recorded.
 
 **Claude Code check.** For Claude Code projects (and `--tool claude`),
 `nexus run` checks before anything starts that `claude` is installed and

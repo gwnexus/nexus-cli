@@ -390,7 +390,7 @@ pub async fn run(
                             af_export.start_gate,
                             af_export.export_warnings.unwrap_or_default(),
                         );
-                        super::start_gate::record(&workspace, &project_id, &gate_answer);
+                        super::start_gate::record(&workspace, &project_id, &gate_answer)?;
                         plugin_requirements = af_export.claude_plugin_requirements;
                         for (k, v) in af_export.plugin_env {
                             plugin_env.insert(k, v);
@@ -424,7 +424,15 @@ pub async fn run(
 
     // A gateway start needs this run's answer; the cache only lets a
     // project on another path start. No override: the backend lifts a block.
-    let gate_project = config::resolve_project_id(None, Some(&workspace)).unwrap_or_default();
+    // The project the export was asked for (also one from the environment),
+    // else the linked one. An unreadable config refuses the start instead of
+    // skipping the gate.
+    let linked = config::load_linked_project(Some(&workspace))?;
+    let gate_project = config::resolve_project_id(None, Some(&workspace))
+        .ok()
+        .filter(|id| !id.is_empty())
+        .or(linked.map(|p| p.id))
+        .unwrap_or_default();
     let cached_gate = super::start_gate::cached(&workspace, &gate_project);
     if let Some(note) = super::start_gate::decide(
         super::start_gate::Start::Session,

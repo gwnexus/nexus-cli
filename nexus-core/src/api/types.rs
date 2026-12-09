@@ -894,9 +894,10 @@ impl StartGate {
             .is_none_or(|p| p.is_empty() || p == START_GATE_GATEWAY_PATH)
     }
 
-    /// A start on the gateway path the backend refuses.
+    /// A start on the gateway path the backend refuses; a blocked gate that
+    /// names no path counts as one.
     pub fn blocks_gateway_start(&self) -> bool {
-        self.blocked && self.path.as_deref() == Some(START_GATE_GATEWAY_PATH)
+        self.blocked && self.on_gateway_path()
     }
 }
 
