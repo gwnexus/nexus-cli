@@ -542,6 +542,7 @@ fn test_start_gate_cached_only_for_the_linked_project() {
         blocked: true,
         path: Some("nexus_gateway".to_string()),
         reason: Some("gateway_binding_open".to_string()),
+        decided_at: None,
     };
     // Another project's gate (a pull with --project-id) is not cached.
     let other = "99999999-2222-4333-8444-555555555555";

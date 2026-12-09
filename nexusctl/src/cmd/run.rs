@@ -368,10 +368,8 @@ pub async fn run(
     // Code-signal report (at most once per 24 h), sent in the background
     // while the rest of the launch is prepared; awaited before the checks.
     let mut code_report = None;
-    // The backend's start gate from this run's export (`Some(None)`: an
-    // older backend sent none); `None` when the backend was not asked.
-    let mut fresh_start_gate: Option<nexus_core::api::StartGate> = None;
-    let mut gate_warnings: Vec<nexus_core::api::ExportWarning> = Vec::new();
+    // What this run's export says about the start gate.
+    let mut gate_answer = super::start_gate::Answer::NotAsked;
     if !no_db {
         if let Some(token) = resolve_token() {
             if let Ok(client) = NexusClient::new(api_url, Some(token)) {
@@ -388,12 +386,11 @@ pub async fn run(
                             agent_owner = Some(owner);
                         }
                         run_target = af_export.run_target;
-                        // Nonfatal: the fresh answer decides this run anyway.
-                        let gate = super::start_gate::answered(af_export.start_gate);
-                        let _ =
-                            config::update_start_gate(Some(&workspace), &project_id, Some(&gate));
-                        fresh_start_gate = Some(gate);
-                        gate_warnings = af_export.export_warnings.unwrap_or_default();
+                        gate_answer = super::start_gate::Answer::Fresh(
+                            af_export.start_gate,
+                            af_export.export_warnings.unwrap_or_default(),
+                        );
+                        super::start_gate::record(&workspace, &project_id, &gate_answer);
                         plugin_requirements = af_export.claude_plugin_requirements;
                         for (k, v) in af_export.plugin_env {
                             plugin_env.insert(k, v);
@@ -425,10 +422,18 @@ pub async fn run(
         }
     }
 
-    // The freshest start gate decides: this run's export, else the last
-    // pulled one. No override: the backend lifts the block.
-    let start_gate = fresh_start_gate.or_else(|| super::start_gate::cached(&workspace));
-    super::start_gate::refuse_blocked_start(start_gate.as_ref(), &gate_warnings)?;
+    // A gateway start needs this run's answer; the cache only lets a
+    // project on another path start. No override: the backend lifts a block.
+    let gate_project = config::resolve_project_id(None, Some(&workspace)).unwrap_or_default();
+    let cached_gate = super::start_gate::cached(&workspace, &gate_project);
+    if let Some(note) = super::start_gate::decide(
+        super::start_gate::Start::Session,
+        &gate_project,
+        &gate_answer,
+        cached_gate.as_ref(),
+    )? {
+        println!("   {} {note}", style("~").bold().cyan());
+    }
 
     // ── 3. Load .env.nexus.local (secrets override plugin defaults) ─────────
     let secrets_map = untracked_env_file(&workspace.join(".env.nexus.local"));

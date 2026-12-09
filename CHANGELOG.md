@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **A start on the Nexus Gateway path needs a current answer from Nexus.** `nexus run` and `nexus actors run` only start a gateway project when the export answered in this run carries a start gate that allows it. Without one (`--no-db`, Nexus not reachable, or a Nexus that does not report a start gate yet) a gateway start is refused with the reason, and so is a project whose execution path is not known; a cached gate no longer allows a gateway start. The gate recorded by the last pull or online run only lets a project on another path start, with a line such as `starting on direct_provider as of the last answer from Nexus (<time>)`. An answer without a start gate clears the recorded one. `nexus actors run` now asks Nexus itself instead of reading only the cache, and a local lane always needs a current answer. The start gate's `decided_at` time is read when Nexus sends it.
+
+### Tests
+- Unit and functional tests for the start gate decision: a current blocked or allowed gateway gate, an answer without a gate, a failed export with a cached gateway or direct gate, no recorded gate, and `nexus actors run` with and without a current answer.
+
 ## [0.54.0] - 2026-12-08
 
 ### Changed
