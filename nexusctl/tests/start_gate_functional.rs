@@ -1,18 +1,35 @@
-//! Functional tests for the backend's start gate: `nexus pull` warns about a
-//! blocked gateway start, `nexus run` refuses it until a pull or a run sees
-//! the gate open again.
+//! Functional tests for the backend's start gate. A start on the Nexus
+//! Gateway path needs a current answer from Nexus that carries
+//! `start_gate`; the cached gate only lets a project on another path start
+//! without one. `nexus actors run` (a lane, always on the gateway) uses the
+//! same check.
 
 mod common;
 use common::*;
 use serde_json::json;
 
 const REFUSED: &str = "agent start refused";
+const AF_EXPORT: &str = "/api/mcp/agent-files#af_export";
 
-fn gateway(blocked: bool, reason: Option<&str>) -> Backend {
+fn with_gate(gate: serde_json::Value) -> Backend {
     Backend {
-        start_gate: Some(json!({"blocked": blocked, "path": "nexus_gateway", "reason": reason})),
+        start_gate: Some(gate),
         ..Default::default()
     }
+}
+
+fn gateway(blocked: bool, reason: Option<&str>) -> Backend {
+    with_gate(
+        json!({"blocked": blocked, "path": "nexus_gateway", "reason": reason,
+                     "decided_at": "2026-12-08T10:00:00Z"}),
+    )
+}
+
+fn direct() -> Backend {
+    with_gate(
+        json!({"blocked": false, "path": "direct_provider", "reason": null,
+                     "decided_at": "2026-12-08T10:00:00Z"}),
+    )
 }
 
 fn run(ws: &Workspace, api: &MockApi, extra: &[&str]) -> Run {
@@ -21,81 +38,100 @@ fn run(ws: &Workspace, api: &MockApi, extra: &[&str]) -> Run {
     ws.nexus(api, &args)
 }
 
-/// An open binding: the pull succeeds and warns, the run fails with the
-/// same reason, online and offline. Binding the key and pulling again
-/// lifts the block.
+#[track_caller]
+fn assert_refused(out: &Run, why: &str) {
+    assert!(!out.ok, "started although refused:\n{}", out.all());
+    out.assert_contains(REFUSED).assert_contains(why);
+}
+
+#[track_caller]
+fn assert_started(out: &Run) {
+    out.assert_ok();
+    assert!(!out.all().contains(REFUSED), "{}", out.all());
+}
+
+/// The export now fails: Nexus cannot be asked.
+fn export_fails(api: &MockApi) {
+    api.route("POST", AF_EXPORT, 500, json!({"error": "down"}));
+}
+
+/// An open binding: the pull warns, run and actors run are refused. After
+/// the binding, both pass the gate, but only with Nexus reachable.
 #[test]
-fn blocked_gateway_start_is_refused_until_the_binding_is_done() {
+fn blocked_gateway_start_needs_a_current_answer_after_the_binding() {
     let (api, ws) = setup(&gateway(true, Some("gateway_binding_open")));
     ws.nexus(&api, &["pull", "--trust"])
         .assert_ok()
         .assert_contains("nexus run is blocked for this project")
         .assert_contains("Retry binding");
-
-    for extra in [&[][..], &["--no-db"][..]] {
-        let out = run(&ws, &api, extra);
-        assert!(!out.ok, "run started although blocked:\n{}", out.all());
-        out.assert_contains(REFUSED)
-            .assert_contains("key binding of this project is still open");
-    }
+    assert_refused(
+        &run(&ws, &api, &[]),
+        "key binding of this project is still open",
+    );
+    assert_refused(&run(&ws, &api, &["--no-db"]), "Nexus could not be asked");
+    assert_refused(
+        &ws.nexus(&api, &["actors", "run", "dev"]),
+        "key binding of this project is still open",
+    );
 
     gateway(false, None).install(&api);
-    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
-    let out = run(&ws, &api, &["--no-db"]);
-    out.assert_ok();
-    assert!(!out.all().contains(REFUSED), "{}", out.all());
+    assert_started(&run(&ws, &api, &[]));
+    // The lane passes the gate; it then stops on the unknown actor.
+    let lane = ws.nexus(&api, &["actors", "run", "dev"]);
+    assert!(!lane.all().contains(REFUSED), "{}", lane.all());
+    // Offline, a gateway project never starts from the cache.
+    assert_refused(&run(&ws, &api, &["--no-db"]), "Nexus could not be asked");
+    export_fails(&api);
+    assert_refused(&run(&ws, &api, &[]), "on the Nexus Gateway path");
+    assert_refused(&ws.nexus(&api, &["actors", "run", "dev"]), "local lane");
 }
 
-/// The run's own export is fresher than the last pull: a binding done
-/// since then lifts the block without a pull.
+/// The reason for setup steps Nexus could not read.
 #[test]
-fn run_decides_on_its_own_fresher_export() {
+fn unreadable_setup_steps_are_refused() {
     let (api, ws) = setup(&gateway(true, Some("setup_steps_unreadable")));
-    ws.nexus(&api, &["pull", "--trust"])
-        .assert_ok()
-        .assert_contains("could not read the project setup steps");
-    gateway(false, None).install(&api);
-    let out = run(&ws, &api, &[]);
-    out.assert_ok();
-    assert!(!out.all().contains(REFUSED), "{}", out.all());
-    // The run refreshed the cache: offline starts are no longer refused.
-    let out = run(&ws, &api, &["--no-db"]);
-    out.assert_ok();
-    assert!(!out.all().contains(REFUSED), "{}", out.all());
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    assert_refused(
+        &run(&ws, &api, &[]),
+        "could not read the project setup steps",
+    );
 }
 
-/// Other execution paths and older backends without the field never block.
+/// A Nexus that does not report a start gate never allows a gateway start,
+/// and clears what an earlier answer recorded.
 #[test]
-fn other_paths_and_older_backends_are_not_gated() {
-    let direct = Backend {
-        start_gate: Some(json!({"blocked": false, "path": "direct_provider", "reason": null})),
-        ..Default::default()
-    };
-    for backend in [direct, Backend::default()] {
-        let (api, ws) = setup(&backend);
-        ws.nexus(&api, &["pull", "--trust"]).assert_ok();
-        let pulled = ws.nexus(&api, &["pull", "--trust"]);
-        assert!(
-            !pulled.all().contains("nexus run is blocked"),
-            "{}",
-            pulled.all()
+fn answer_without_a_gate_is_refused() {
+    let (api, ws) = setup(&Backend::default());
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    assert_refused(&run(&ws, &api, &[]), "does not report a start gate yet");
+    assert_refused(&run(&ws, &api, &["--no-db"]), "not known yet");
+    assert_refused(&ws.nexus(&api, &["actors", "run", "dev"]), "local lane");
+}
+
+/// A project on a direct path starts without Nexus from the cache, and says
+/// which path and how old the answer is; a lane never does.
+#[test]
+fn cached_direct_path_starts_offline_and_says_so() {
+    let (api, ws) = setup(&direct());
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    assert_started(&run(&ws, &api, &[]));
+    for out in [run(&ws, &api, &["--no-db"]), {
+        export_fails(&api);
+        run(&ws, &api, &[])
+    }] {
+        assert_started(&out);
+        out.assert_contains(
+            "starting on direct_provider as of the last answer from Nexus (2026-12-08T10:00:00Z)",
         );
-        // Offline first, from what the pull recorded (an older backend's
-        // answer counts as not blocked), so an online run cannot repair the
-        // cache before; then online.
-        for extra in [&["--no-db"][..], &[][..]] {
-            let out = run(&ws, &api, extra);
-            out.assert_ok();
-            assert!(!out.all().contains(REFUSED), "{}", out.all());
-        }
     }
+    assert_refused(&ws.nexus(&api, &["actors", "run", "dev"]), "local lane");
 }
 
-/// A workspace last pulled by a nexus without the start gate has none
-/// recorded: an offline start fails closed, an online one asks Nexus.
+/// Without a recorded gate (nothing pulled yet, or pulled by an older
+/// nexus) an offline start is refused.
 #[test]
-fn unknown_gate_fails_closed_offline() {
-    let (api, ws) = setup(&gateway(false, None));
+fn no_cache_is_refused_offline() {
+    let (api, ws) = setup(&direct());
     ws.nexus(&api, &["pull", "--trust"]).assert_ok();
     let config = ws.read(".nexus/config.toml");
     let mut skipping = false;
@@ -114,13 +150,8 @@ fn unknown_gate_fails_closed_offline() {
         "no gate recorded:\n{config}"
     );
     ws.write(".nexus/config.toml", &(stripped.join("\n") + "\n"));
-
-    let out = run(&ws, &api, &["--no-db"]);
-    assert!(!out.ok, "run started with an unknown gate:\n{}", out.all());
-    out.assert_contains(REFUSED)
-        .assert_contains("Run `nexus pull`");
-
-    run(&ws, &api, &[]).assert_ok();
-    // The online run recorded the answer.
-    run(&ws, &api, &["--no-db"]).assert_ok();
+    assert_refused(&run(&ws, &api, &["--no-db"]), "not known yet");
+    // An online run asks Nexus and records the answer.
+    assert_started(&run(&ws, &api, &[]));
+    assert_started(&run(&ws, &api, &["--no-db"]));
 }

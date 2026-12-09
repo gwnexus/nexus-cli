@@ -877,15 +877,27 @@ pub struct StartGate {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// When the backend decided (ISO 8601); absent on older backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<String>,
 }
 
 /// Execution path whose blocked start gate refuses an agent start.
 pub const START_GATE_GATEWAY_PATH: &str = "nexus_gateway";
 
 impl StartGate {
-    /// A start on the gateway path the backend refuses.
+    /// Whether the gate is for the Nexus Gateway path, or names no path:
+    /// both need a current answer before a start.
+    pub fn on_gateway_path(&self) -> bool {
+        self.path
+            .as_deref()
+            .is_none_or(|p| p.is_empty() || p == START_GATE_GATEWAY_PATH)
+    }
+
+    /// A start on the gateway path the backend refuses; a blocked gate that
+    /// names no path counts as one.
     pub fn blocks_gateway_start(&self) -> bool {
-        self.blocked && self.path.as_deref() == Some(START_GATE_GATEWAY_PATH)
+        self.blocked && self.on_gateway_path()
     }
 }
 

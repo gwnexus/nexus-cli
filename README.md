@@ -731,22 +731,28 @@ zellij get the shell of the original run (`NEXUS_DEVBOX_OUTER_SHELL`), so
 the zellij panes do not fall back to `/bin/sh`.
 
 **Start gate.** A project on the Nexus Gateway path needs a confirmed payer
-before an agent starts on it. While the backend reports the start as
-blocked (the gateway key binding is still open, or the setup steps cannot be
-read), `nexus pull` writes the files and warns, and `nexus run` and
-`nexus actors run` stop with a non-zero exit and the reason. Finish the
-binding in the project setup guide (Retry binding) or choose another
-execution path in the project settings; the next `nexus run` (or, with
-`--no-db`, the next `nexus pull`) sees the open gate and starts. There is no
-override. The refusal quotes the backend's own message and hint when the
-run could ask it. Other execution paths, and backends that do not report a
-start gate, are not affected.
+before an agent starts on it, and Nexus decides that per start. `nexus run`
+and `nexus actors run` ask Nexus first (the agent-files export); only a
+current answer that carries the start gate can allow a start on the gateway
+path. While Nexus reports the start as blocked (the gateway key binding is
+still open, or the setup steps cannot be read), `nexus pull` writes the files
+and warns, and both commands stop with a non-zero exit, the reason and the
+backend's own message and hint. Finish the binding in the project setup
+guide (Retry binding) or choose another execution path in the project
+settings; the next start with Nexus reachable goes through. There is no
+override.
 
-The check fails closed: a linked workspace whose last pull predates the
-start gate has none recorded, and an offline start (`--no-db`, or Nexus not
-reachable) is refused until `nexus pull` or an online `nexus run` records
-one. Since the execution path is not known offline either, this applies once
-to every such project.
+Without a current answer (`--no-db`, Nexus not reachable, or a Nexus that
+does not report a start gate yet) a gateway start is refused, and so is a
+project whose execution path is not known. The gate recorded in
+`.nexus/config.toml` by the last pull or online run only lets a project on
+another path (local or direct) start, with a line naming that path and when
+Nexus decided it. A local lane (`nexus actors run`) always runs on the
+gateway and always needs a current answer. A blocked gate that names no path
+counts as a gateway gate. When the answer cannot be recorded (an unwritable
+`.nexus/config.toml`), the start is refused, since a later offline start
+would read an older gate; until the file is writable again an offline start
+uses the last gate that could be recorded.
 
 **Claude Code check.** For Claude Code projects (and `--tool claude`),
 `nexus run` checks before anything starts that `claude` is installed and

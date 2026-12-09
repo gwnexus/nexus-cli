@@ -632,8 +632,11 @@ pub async fn run(
     let workspace = std::env::current_dir()?;
     let agentic_root = super::run::resolve_agentic_root(&workspace);
     let project_id = config::resolve_project_id(None, Some(&workspace))?;
-    // A lane runs on the gateway: the last pulled start gate applies.
-    super::start_gate::refuse_blocked_start(super::start_gate::cached(&workspace).as_ref(), &[])?;
+    // A lane runs on the gateway: it needs a current answer from Nexus.
+    let client = resolve_token().and_then(|t| NexusClient::new(api_url, Some(t)).ok());
+    let answer = super::start_gate::ask(client.as_ref(), &project_id).await;
+    super::start_gate::record(&workspace, &project_id, &answer)?;
+    super::start_gate::decide(super::start_gate::Start::Lane, &project_id, &answer, None)?;
     let lookup = lane_for(api_url, &workspace, &agentic_root, &project_id, slug).await;
     let cache = lookup.cache.unwrap_or_default();
     let Some(actor) = cache.actors.iter().find(|a| a.slug == slug) else {
