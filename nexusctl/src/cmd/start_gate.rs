@@ -13,11 +13,20 @@ use nexus_core::api::{ExportWarning, NexusClient, StartGate};
 use nexus_core::config;
 
 /// Export warning codes the backend sends with a blocked gateway start.
-const GATE_WARNING_CODES: &[&str] = &["gateway_binding_open", "gateway_start_unverified"];
+const GATE_WARNING_CODES: &[&str] = &[
+    "gateway_binding_open",
+    "gateway_source_unusable",
+    "gateway_start_unverified",
+];
 
 /// Where an operator lifts a block.
 const FIX: &str = "Finish the gateway key binding in the project setup guide (Retry binding), \
 or choose another execution path in the project settings; then run `nexus pull`.";
+
+/// Where an operator lifts a block when the bound payer can no longer pay.
+const FIX_SOURCE: &str = "Check the key that pays for this project in the project setup guide \
+(verify it again or bind another key), or choose another execution path in the project \
+settings; then run `nexus pull`.";
 
 /// What this start learned from Nexus.
 #[derive(Debug, Clone)]
@@ -47,14 +56,26 @@ fn reason_text(reason: Option<&str>) -> &'static str {
         Some("setup_steps_unreadable") => {
             "Nexus could not read the project setup steps, so the gateway key binding is not confirmed"
         }
+        Some("gateway_source_unusable") => {
+            "the key that pays for this project on the Nexus Gateway can no longer pay, so no payer is confirmed"
+        }
         _ => "Nexus blocks agent starts on the Nexus Gateway path for this project",
+    }
+}
+
+/// How to lift the block for `reason`.
+fn fix_text(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("gateway_source_unusable") => FIX_SOURCE,
+        _ => FIX,
     }
 }
 
 /// The message for a gate that blocks a gateway start, `None` otherwise.
 pub(crate) fn blocked_message(gate: &StartGate) -> Option<String> {
+    let reason = gate.reason.as_deref();
     gate.blocks_gateway_start()
-        .then(|| format!("{}. {FIX}", reason_text(gate.reason.as_deref())))
+        .then(|| format!("{}. {}", reason_text(reason), fix_text(reason)))
 }
 
 /// The gate the last pull or online run recorded for the linked project
@@ -218,6 +239,14 @@ mod tests {
                 err.contains("could not read the project setup steps"),
                 "{err}"
             );
+            let unusable = fresh(gate(true, "nexus_gateway", Some("gateway_source_unusable")));
+            let err = refused(start, &unusable, None);
+            assert!(
+                err.contains("the key that pays for this project on the Nexus Gateway can no longer pay, so no payer is confirmed"),
+                "{err}"
+            );
+            assert!(err.contains("bind another key"), "{err}");
+            assert!(!err.contains("Retry binding"), "{err}");
         }
     }
 
@@ -340,5 +369,17 @@ mod tests {
             "{err}"
         );
         assert!(!err.contains("Other topic."), "{err}");
+        let answer = Answer::Fresh(
+            Some(gate(true, "nexus_gateway", Some("gateway_source_unusable"))),
+            vec![warning(
+                "gateway_source_unusable",
+                "The bound key was revoked.",
+            )],
+        );
+        let err = refused(Start::Lane, &answer, None);
+        assert!(
+            err.contains("\n  The bound key was revoked.\n  hint: fix gateway_source_unusable"),
+            "{err}"
+        );
     }
 }

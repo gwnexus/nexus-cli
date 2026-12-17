@@ -10,12 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Dispatch epics in `nexus dispatch status` and the dispatches pane.** On hubs with the work hierarchy, a child Dispatch whose epic is listed too is shown directly below it (`└`), any other child carries its epic's title as a chip, and an epic row shows `epic <done>/<total>` over its children from the hub's rollup, else from the listed children. An incoming epic never counts as waiting on us. `--only epics` and `--only no-epic` narrow the rows; the counters still cover all Dispatches. `--json` rows add `kind`, `parent_id`, `parent_title`, `release_line`, `progress` and `grouped` when the hub sends them.
 - **Runner notices name the epic.** With `nexus dispatch runner titles on`, a notice for a Dispatch in an epic ends with the epic's title, fenced as data like the Dispatch title. Without titles nothing changes.
+- **A gateway start is refused when the bound key can no longer pay.** When Nexus reports the start gate reason `gateway_source_unusable` (the bound key was revoked, disabled or not verified, no binding is left, or the managed fallback cannot pay here), `nexus run` and `nexus actors run` stop with "the key that pays for this project on the Nexus Gateway can no longer pay, so no payer is confirmed" and point to verifying the key again or binding another one; `nexus pull` warns the same way. The backend's message and hint for the warning code `gateway_source_unusable` are quoted like those for an open binding.
 
 ### Changed
 - **The event feed accepts `parent_changed`.** Moving a Dispatch into or out of an epic is read without error and raises no notice. Hubs without the work hierarchy keep working as before.
 
 ### Tests
 - Unit tests for epic grouping and progress (hub rollup and local fallback), the incoming epic, the `--only` filter, rows from older hubs, chip sanitising, `parent_changed` events and the epic title in notices.
+- Unit and functional tests for the `gateway_source_unusable` refusal of `nexus run` and `nexus actors run`, its fix text and the quoted backend warning.
 
 ## [0.55.0-rc.1] - 2026-12-09
 
