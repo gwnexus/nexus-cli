@@ -205,10 +205,14 @@ token.
 process, so every agent and every tool it starts sees them. Only untracked
 copies count: a copy tracked by git is ignored with a warning, and its
 values are not injected. A variable already set in the shell wins over the
-file. `NEXUS_API_URL`, `NEXUS_PRIVATE_TOKEN` and `NEXUS_TOKEN` are never
-taken from an env file: `nexus run` passes the URL and token it resolved
-itself, so these entries take effect only where the file is loaded into the
-shell (for example by the devbox init hook).
+file. Some variables are never taken from an env file: the Nexus
+connection (`NEXUS_API_URL`, `NEXUS_TRUSTED_API_URLS`, `NEXUS_PRIVATE_TOKEN`,
+`NEXUS_TOKEN`, `NEXUS_GATEWAY_URL`; `nexus run` passes the values it
+resolved itself) and everything that controls code loading, proxies or
+certificate trust (for example `NODE_OPTIONS`, `PYTHONPATH`, `HTTPS_PROXY`,
+`SSL_CERT_FILE`, and every `LD_*`, `DYLD_*` and `GIT_*` variable). Such
+entries take effect only where the file is loaded into the shell (for
+example by the devbox init hook).
 `.env.nexus.local` therefore holds the **nexus layer only**: what the Nexus
 CLI and the agents need (`NEXUS_PRIVATE_TOKEN` or `NEXUS_TOKEN`,
 `NEXUS_API_URL`, `NEXUS_PROJECT_TOKEN` written by `nexus project link`, and
