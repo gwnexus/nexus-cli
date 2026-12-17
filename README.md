@@ -202,7 +202,9 @@ token.
 ### Environment Files
 
 `nexus run` injects `.nexus/env` and `.env.nexus.local` into every agent
-process, so every agent and every tool it starts sees them.
+process, so every agent and every tool it starts sees them. Only untracked
+copies count: a copy tracked by git is ignored with a warning, and its
+values are not injected.
 `.env.nexus.local` therefore holds the **nexus layer only**: what the Nexus
 CLI and the agents need (`NEXUS_PRIVATE_TOKEN` or `NEXUS_TOKEN`,
 `NEXUS_API_URL`, `NEXUS_PROJECT_TOKEN` written by `nexus project link`, and
