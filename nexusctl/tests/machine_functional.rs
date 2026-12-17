@@ -156,16 +156,86 @@ fn status_json_reports_the_gate_and_exit_code() {
     assert_eq!(v["pending"], false);
     assert!(v["files"].is_array());
 
-    let (api, ws) = setup(&gate(false, "direct_provider", None));
+    let (api, ws) = setup(&Backend {
+        agent_files: vec![(".nexus/AGENTS.md".into(), "# Agents\n".into())],
+        ..gate(false, "direct_provider", None)
+    });
     ws.nexus(&api, &["pull", "--trust"]).assert_ok();
     let out = ws.nexus(&api, &["status", "--json"]);
     assert_eq!(out.code, Some(0), "{}", out.stderr);
     assert_eq!(object(&out)["decision"], "start");
+    assert_eq!(object(&out)["pending"], false);
     // A pending change is a failed check.
-    std::fs::write(ws.dir.join("CLAUDE.md"), "changed locally\n").unwrap();
+    std::fs::write(
+        ws.dir.join(".nexus/AGENTS.md"),
+        "# Agents\nchanged locally\n",
+    )
+    .unwrap();
     let out = ws.nexus(&api, &["status", "--json"]);
-    if object(&out)["pending"] == true {
-        assert_eq!(out.code, Some(11), "{}", out.stderr);
+    let v = object(&out);
+    assert_eq!(v["pending"], true, "{v}");
+    assert_eq!(out.code, Some(11), "{}", out.stderr);
+}
+
+/// An answer without a start gate: `nexus run` refuses any start, so status
+/// and preflight report the same refusal.
+#[test]
+fn answer_without_a_gate_is_a_refusal() {
+    let (api, ws) = setup(&Backend::default());
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    let out = ws.nexus(&api, &["status", "--json"]);
+    assert_eq!(out.code, Some(10), "{}", out.stderr);
+    assert_eq!(object(&out)["decision"], "refuse");
+    let out = ws.nexus(&api, &["preflight", "--json", "--no-live"]);
+    assert_eq!(out.code, Some(10), "{}", out.stderr);
+    assert_eq!(object(&out)["decision"], "refuse");
+    let out = dry_run(&ws, &api);
+    assert_eq!(out.code, Some(10), "{}", out.stderr);
+}
+
+/// A token the export refuses is "not logged in" in preflight too.
+#[test]
+fn preflight_export_401_exits_20() {
+    let (api, ws) = setup(&gate(false, "direct_provider", None));
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    api.route("POST", AF_EXPORT, 401, json!({"error": "unauthorized"}));
+    let out = ws.nexus(&api, &["preflight", "--json", "--no-live"]);
+    assert_eq!(out.code, Some(20), "{}", out.stderr);
+}
+
+/// Without --json, a dry run outside a linked workspace or without a token
+/// exits 20 as well.
+#[test]
+fn human_dry_run_not_linked_or_logged_in_exits_20() {
+    let (api, _) = setup(&Backend::default());
+    let ws = Workspace::unlinked();
+    let out = ws.nexus(&api, &["run", "--dry-run"]);
+    assert_eq!(out.code, Some(20), "{}", out.stderr);
+
+    let (api, ws) = setup(&gate(false, "direct_provider", None));
+    let out = ws.nexus_env(&api, &["run", "--dry-run"], &[]);
+    assert_eq!(out.code, Some(20), "{}", out.stderr);
+}
+
+/// An error after the capture still ends with one JSON object.
+#[test]
+fn setup_error_still_prints_one_object() {
+    let (api, ws) = setup(&gate(false, "direct_provider", None));
+    for args in [
+        &["--api-url", "http://example.com", "status", "--json"][..],
+        &[
+            "--api-url",
+            "http://example.com",
+            "run",
+            "--dry-run",
+            "--json",
+        ][..],
+    ] {
+        let out = ws.nexus(&api, args);
+        assert_ne!(out.code, Some(0), "{}", out.stderr);
+        let v = object(&out);
+        assert!(v["error"].is_string(), "{v}");
+        assert_eq!(v["exit_code"], json!(out.code.unwrap()), "{v}");
     }
 }
 

@@ -668,7 +668,8 @@ Common fields: `schema`, `cli_version`, `project_id`, `start_gate` (as
 Nexus sent it in this run: `blocked`, `path`, `reason`, `decided_at`; `null`
 without an answer), `decision` (`start`, `refuse` or `unknown`), `checks`
 (each with `id`, `status` `pass`/`warn`/`fail` and `message`), `exit_code`,
-and `error` when the command ended early. `run --dry-run` adds `tool`.
+and `error` when the command ended early (an early error still prints one
+object). `run --dry-run` adds `tool`.
 
 The exit code is the same with and without `--json`; the first that applies:
 
@@ -676,12 +677,12 @@ The exit code is the same with and without `--json`; the first that applies:
 |---|---|
 | 20 | not linked to a project, or not logged in (or the token was refused) |
 | 30 | Nexus not reachable (no answer, or 502, 503, 504) |
-| 10 | the start gate refuses the start |
+| 10 | the start gate refuses the start (also an answer from Nexus without a start gate) |
 | 11 | a check failed (`nexus status`: pending changes) |
 | 0 | ready (`run --dry-run`: would start) |
 | 1 | unexpected error |
 
-A refused `nexus run` without `--dry-run` also exits 10. In CI, set
+A refused `nexus run` without `--dry-run` also exits 10, or 20 without login. In CI, set
 `NEXUS_PRIVATE_TOKEN` or `NEXUS_TOKEN` to a personal access token; no
 credentials file is needed. A repository's env files cannot set either.
 

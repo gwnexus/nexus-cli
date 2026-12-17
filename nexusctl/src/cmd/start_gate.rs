@@ -90,8 +90,11 @@ pub(crate) fn gate_check(answer: &Answer) -> super::preflight::CheckResult {
                 g.path.as_deref().unwrap_or("an unknown path")
             )),
         },
-        Answer::Fresh(None, _) => CheckResult::Warn(
-            "this Nexus does not report a start gate; a gateway start is refused".into(),
+        // `nexus run` clears the recorded gate on such an answer and then
+        // refuses any start, so this is a refusal on every path.
+        Answer::Fresh(None, _) => CheckResult::Fail(
+            "this Nexus does not report a start gate, so nexus run refuses the start; update Nexus"
+                .into(),
         ),
         Answer::NotAsked => CheckResult::Warn("Nexus was not asked".into()),
     }

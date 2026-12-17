@@ -234,12 +234,12 @@ async fn check_start_gate(
     api_url: &str,
     token: Option<&str>,
     project_id: Option<&str>,
-) -> (CheckResult, Answer, bool) {
+) -> (CheckResult, Answer, Api) {
     let (Some(token), Some(project_id)) = (token, project_id) else {
         return (
             CheckResult::Warn("Skipped (no credentials or no linked project)".into()),
             Answer::NotAsked,
-            false,
+            Api::Ok,
         );
     };
     let client = match NexusClient::new(api_url, Some(token.to_string())) {
@@ -248,7 +248,7 @@ async fn check_start_gate(
             return (
                 CheckResult::Fail(format!("Client error: {e}")),
                 Answer::NotAsked,
-                false,
+                Api::Error,
             )
         }
     };
@@ -258,12 +258,20 @@ async fn check_start_gate(
                 export.start_gate,
                 export.export_warnings.unwrap_or_default(),
             );
-            (super::start_gate::gate_check(&answer), answer, false)
+            (super::start_gate::gate_check(&answer), answer, Api::Ok)
         }
         Err(e) => (
             CheckResult::Fail(format!("could not ask Nexus: {e}")),
             Answer::NotAsked,
-            e.is_unreachable(),
+            // Classified like the API probe: a refused token is "not
+            // logged in" (20), no answer is "not reachable" (30).
+            if e.is_unreachable() {
+                Api::Unreachable
+            } else if matches!(e, nexus_core::Error::Unauthorized(_)) {
+                Api::Unauthorized
+            } else {
+                Api::Error
+            },
         ),
     }
 }
@@ -322,7 +330,7 @@ fn check_mcp_configs() -> CheckResult {
 /// (see `machine`) when it is not 0; with `json` it prints one
 /// `nexus.cli.preflight.v1` object on stdout and the text on stderr.
 pub async fn run(api_url: &str, live: bool, json: bool) -> anyhow::Result<()> {
-    let out = json.then(JsonOut::capture);
+    let out = json.then(|| JsonOut::capture("nexus.cli.preflight.v1"));
     println!();
     println!("{} Nexus Preflight Check", style(">>").bold().cyan());
     println!();
@@ -380,7 +388,7 @@ pub async fn run(api_url: &str, live: bool, json: bool) -> anyhow::Result<()> {
 
     // ── Start gate ──
     println!("  {}", style("Start").bold().underlined());
-    let (gate_check, answer, gate_unreachable) =
+    let (gate_check, answer, gate_api) =
         check_start_gate(api_url, token.as_deref(), project_id.as_deref()).await;
     print_check("start-gate", &gate_check);
     println!();
@@ -456,8 +464,10 @@ pub async fn run(api_url: &str, live: bool, json: bool) -> anyhow::Result<()> {
         report.check(label, c);
     }
     report.exit_code = exit_code(
-        matches!(api, Api::NoToken | Api::Unauthorized) || project_id.is_none(),
-        api == Api::Unreachable || gate_unreachable,
+        matches!(api, Api::NoToken | Api::Unauthorized)
+            || gate_api == Api::Unauthorized
+            || project_id.is_none(),
+        api == Api::Unreachable || gate_api == Api::Unreachable,
         report.decision == super::machine::Decision::Refuse,
         fail_count > 0,
     );

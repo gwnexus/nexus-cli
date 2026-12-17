@@ -80,7 +80,9 @@ pub(crate) fn decision_of(answer: &Answer) -> Decision {
     match answer {
         Answer::Fresh(Some(g), _) if g.blocks_gateway_start() => Decision::Refuse,
         Answer::Fresh(Some(_), _) => Decision::Start,
-        _ => Decision::Unknown,
+        // `nexus run` refuses every start on an answer without a gate.
+        Answer::Fresh(None, _) => Decision::Refuse,
+        Answer::NotAsked => Decision::Unknown,
     }
 }
 
@@ -222,71 +224,117 @@ pub(crate) fn recorded_checks() -> Vec<Check> {
 // stdout
 // ---------------------------------------------------------------------------
 
-/// The original stdout while human text goes to stderr.
-pub(crate) struct JsonOut {
+/// A capture in progress: the command's schema and the original stdout.
+struct Armed {
+    schema: &'static str,
     #[cfg(unix)]
     saved: Option<std::os::fd::OwnedFd>,
 }
 
-impl JsonOut {
-    /// Point stdout at stderr and keep the original for the JSON object.
-    pub fn capture() -> Self {
-        let _ = std::io::stdout().flush();
-        #[cfg(unix)]
-        {
-            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-            let out = std::io::stdout().as_raw_fd();
-            let err = std::io::stderr().as_raw_fd();
-            // SAFETY: dup/dup2 on the process's own standard descriptors;
-            // the duplicate is owned by the returned handle.
-            let saved = unsafe {
-                let fd = libc::dup(out);
-                (fd >= 0 && libc::dup2(err, out) >= 0).then(|| OwnedFd::from_raw_fd(fd))
-            };
-            Self { saved }
-        }
-        #[cfg(not(unix))]
-        {
-            Self {}
-        }
-    }
+/// Set by [`JsonOut::capture`] until the object is written, so an error that
+/// ends the command anywhere still gets one (see [`fail_unfinished`]).
+static ARMED: Mutex<Option<Armed>> = Mutex::new(None);
 
-    /// Write the object to the original stdout.
-    pub fn emit(&self, report: &Report) -> std::io::Result<()> {
-        let text = serde_json::to_string_pretty(report)?;
-        let _ = std::io::stdout().flush();
-        #[cfg(unix)]
-        if let Some(fd) = self.saved.as_ref() {
-            let mut f = std::fs::File::from(fd.try_clone()?);
-            writeln!(f, "{text}")?;
-            return f.flush();
+/// Handle to the original stdout while human text goes to stderr.
+pub(crate) struct JsonOut {
+    _private: (),
+}
+
+impl JsonOut {
+    /// Point stdout at stderr and keep the original for the JSON object of
+    /// `schema`. A second call keeps the first capture.
+    pub fn capture(schema: &'static str) -> Self {
+        let Ok(mut armed) = ARMED.lock() else {
+            return Self { _private: () };
+        };
+        if armed.is_none() {
+            let _ = std::io::stdout().flush();
+            #[cfg(unix)]
+            {
+                use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+                let out = std::io::stdout().as_raw_fd();
+                let err = std::io::stderr().as_raw_fd();
+                // SAFETY: dup/dup2 on the process's own standard descriptors;
+                // the duplicate is owned by the stored handle.
+                let saved = unsafe {
+                    let fd = libc::dup(out);
+                    (fd >= 0 && libc::dup2(err, out) >= 0).then(|| OwnedFd::from_raw_fd(fd))
+                };
+                *armed = Some(Armed { schema, saved });
+            }
+            #[cfg(not(unix))]
+            {
+                *armed = Some(Armed { schema });
+            }
         }
-        println!("{text}");
-        Ok(())
+        Self { _private: () }
     }
 
     /// Write the object and end the process with its exit code.
     pub fn finish(&self, report: &Report) -> ! {
-        let _ = std::io::stderr().flush();
-        if let Err(e) = self.emit(report) {
-            eprintln!("could not write the JSON report: {e}");
-            std::process::exit(EXIT_UNEXPECTED);
-        }
-        std::process::exit(report.exit_code)
+        finish(report)
     }
 
     /// The object for an error that ended the command early.
     pub fn fail(&self, mut report: Report, e: &anyhow::Error) -> ! {
         eprintln!("Error: {e:#}");
         report.exit_code = code_of(e);
-        report.error = Some(
-            e.chain()
-                .map(|c| c.to_string())
-                .collect::<Vec<_>>()
-                .join(": "),
-        );
-        self.finish(&report)
+        report.error = Some(error_text(e));
+        finish(&report)
     }
+}
+
+fn error_text(e: &anyhow::Error) -> String {
+    e.chain()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+/// Write `report` to the stdout saved by the capture (or stdout without one).
+fn write_object(report: &Report) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(report)?;
+    let _ = std::io::stdout().flush();
+    #[cfg(unix)]
+    if let Some(fd) = ARMED.lock().ok().and_then(|a| {
+        a.as_ref()
+            .and_then(|a| a.saved.as_ref().map(|f| f.try_clone()))
+    }) {
+        let mut f = std::fs::File::from(fd?);
+        writeln!(f, "{text}")?;
+        return f.flush();
+    }
+    println!("{text}");
+    Ok(())
+}
+
+fn finish(report: &Report) -> ! {
+    let _ = std::io::stderr().flush();
+    if let Err(e) = write_object(report) {
+        eprintln!("could not write the JSON report: {e}");
+        std::process::exit(EXIT_UNEXPECTED);
+    }
+    if let Ok(mut a) = ARMED.lock() {
+        *a = None;
+    }
+    std::process::exit(report.exit_code)
+}
+
+/// For an error that reached `main` while a capture is in progress: write
+/// the object the command could not write (schema, error, exit code) and
+/// end the process. Returns when nothing is captured.
+pub(crate) fn fail_unfinished(e: &anyhow::Error) {
+    let Some(schema) = ARMED.lock().ok().and_then(|a| a.as_ref().map(|a| a.schema)) else {
+        return;
+    };
+    let mut report = Report::new(schema);
+    report.project_id = std::env::current_dir()
+        .ok()
+        .and_then(|d| nexus_core::config::resolve_project_id(None, Some(&d)).ok())
+        .filter(|id| !id.is_empty());
+    report.exit_code = code_of(e);
+    report.error = Some(error_text(e));
+    finish(&report)
 }
 
 #[cfg(test)]
@@ -326,7 +374,7 @@ mod tests {
             decision_of(&fresh(gate(true, "direct_provider"))),
             Decision::Start
         );
-        assert_eq!(decision_of(&Answer::Fresh(None, vec![])), Decision::Unknown);
+        assert_eq!(decision_of(&Answer::Fresh(None, vec![])), Decision::Refuse);
         assert_eq!(decision_of(&Answer::NotAsked), Decision::Unknown);
     }
 

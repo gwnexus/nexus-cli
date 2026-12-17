@@ -85,14 +85,23 @@ fn push_never_pushes_past_a_broken_sync_manifest() {
 /// non-zero, the file listed) and does not write.
 #[test]
 fn status_reports_local_edits_without_writing() {
-    let (api, ws) = pulled();
+    // A start gate that allows the start, so only the files decide.
+    let (api, ws) = setup(&Backend {
+        start_gate: Some(serde_json::json!({"blocked": false, "path": "direct_provider"})),
+        ..full_backend()
+    });
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
     ws.nexus(&api, &["status"])
         .assert_ok()
         .assert_contains("Workspace is clean");
     ws.write(SETUP, "#!/bin/sh\necho mine\n");
     let before = snapshot(&ws);
     let run = ws.nexus(&api, &["status"]);
-    assert!(!run.ok, "pending change not signalled by the exit code");
+    assert_eq!(
+        run.code,
+        Some(11),
+        "pending change not signalled by the exit code"
+    );
     run.assert_contains(SETUP).assert_contains("MODIFIED");
     assert_eq!(snapshot(&ws), before, "status changed the workspace");
 }

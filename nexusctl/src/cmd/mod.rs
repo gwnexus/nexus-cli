@@ -184,6 +184,10 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             exit_with(doctor::claude(&api_url, fix, cli.yes, json).await?);
         }
         Command::Status { json, .. } => {
+            if json {
+                // Errors from here on still end with one JSON object.
+                machine::JsonOut::capture("nexus.cli.status.v1");
+            }
             let workspace = std::env::current_dir()?;
             let effective =
                 nexus_core::config::Config::load_effective_with_provenance(Some(&workspace))?;
@@ -495,6 +499,9 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             }
         },
         Command::Preflight { no_live, json } => {
+            if json {
+                machine::JsonOut::capture("nexus.cli.preflight.v1");
+            }
             let config = nexus_core::config::Config::load_effective(None)?;
             let api_url = cli.resolve_api_url(&config);
             let json = json
@@ -842,6 +849,9 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             ref args,
             json,
         } => {
+            if json {
+                machine::JsonOut::capture("nexus.cli.run.v1");
+            }
             let config = nexus_core::config::Config::load_effective(None)?;
             let api_url = cli.resolve_api_url(&config);
             let default_tool = config.run.default_tool.clone();

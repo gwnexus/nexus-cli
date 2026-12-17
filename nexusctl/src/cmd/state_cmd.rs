@@ -66,9 +66,11 @@ fn class_label(class: FileClass) -> &'static str {
 
 /// `nexus status`: auth/project (as before), then executioner and run
 /// target, git identity, and every non-clean file with its class, state and
-/// next action. Returns the exit code: 0 clean, 1 pending.
+/// next action. Returns the fixed exit code (see `machine`): 0 ready, 11
+/// pending changes, 10 refused by the start gate, 20 not linked or not
+/// logged in, 30 Nexus not reachable.
 pub async fn status(api_url: &str, api_url_source: &str, json: bool) -> anyhow::Result<i32> {
-    let out = json.then(JsonOut::capture);
+    let out = json.then(|| JsonOut::capture("nexus.cli.status.v1"));
     let mut report = Report::new("nexus.cli.status.v1");
     report
         .extra

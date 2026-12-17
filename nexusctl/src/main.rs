@@ -1550,6 +1550,8 @@ async fn main() -> anyhow::Result<()> {
         for cause in e.chain().skip(1) {
             eprintln!("  {} {}", style("Caused by:").dim(), cause);
         }
+        // With --json: the object the command could not write.
+        cmd::machine::fail_unfinished(&e);
         // The fixed exit code a command set (preflight, status, run), else 1.
         std::process::exit(cmd::machine::code_of(&e));
     }

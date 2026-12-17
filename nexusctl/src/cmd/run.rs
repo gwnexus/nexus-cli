@@ -305,27 +305,24 @@ pub async fn run(
     let workspace = env::current_dir()?;
     // `--dry-run --json`: the text goes to stderr, one object to stdout.
     let out = json.then(|| {
-        let out = super::machine::JsonOut::capture();
+        let out = super::machine::JsonOut::capture("nexus.cli.run.v1");
         super::machine::record_checks();
         out
     });
     let mut report = super::machine::Report::new("nexus.cli.run.v1");
-    if let Some(out) = out.as_ref() {
-        let project = config::resolve_project_id(None, Some(&workspace))
-            .ok()
-            .filter(|id| !id.is_empty());
-        report.project_id = project.clone();
-        let reason = match (resolve_token().is_some(), project.is_some()) {
-            (false, _) => Some("not logged in; run 'nexus login'"),
-            (_, false) => Some("not linked to a project; run 'nexus link'"),
-            _ => None,
-        };
-        if let Some(reason) = reason {
-            out.fail(
-                report,
-                &super::machine::exit_error(super::machine::EXIT_NOT_LINKED, reason),
-            );
+    // Not logged in or not linked: exit 20 for a dry run in both output
+    // modes (a real start keeps its own handling below).
+    let project = config::resolve_project_id(None, Some(&workspace))
+        .ok()
+        .filter(|id| !id.is_empty());
+    report.project_id = project.clone();
+    let not_ready = not_ready_reason(resolve_token().is_some(), project.is_some());
+    if let (true, Some(reason)) = (dry_run, not_ready) {
+        let e = super::machine::exit_error(super::machine::EXIT_NOT_LINKED, reason);
+        if let Some(out) = out.as_ref() {
+            out.fail(report, &e);
         }
+        return Err(e);
     }
 
     // ── 0. Devbox shell ──────────────────────────────────────────────────────
@@ -491,7 +488,7 @@ pub async fn run(
             let code = if export_unreachable {
                 report.decision = Decision::Unknown;
                 EXIT_UNREACHABLE
-            } else if export_unauthorized {
+            } else if export_unauthorized || not_ready.is_some() {
                 report.decision = Decision::Unknown;
                 EXIT_NOT_LINKED
             } else {
@@ -3300,6 +3297,15 @@ const REFUSED_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_"];
 /// `from_user` marks a value from the operator's own `.env.nexus.local`:
 /// it may point the model client elsewhere (`ANTHROPIC_*`, `*_BASE_URL`),
 /// which platform defaults in `.nexus/env` may not.
+/// Why a run cannot ask Nexus at all: no token, or no linked project.
+fn not_ready_reason(token: bool, project: bool) -> Option<&'static str> {
+    match (token, project) {
+        (false, _) => Some("not logged in; run 'nexus login'"),
+        (_, false) => Some("not linked to a project; run 'nexus link'"),
+        _ => None,
+    }
+}
+
 pub(crate) fn refused_env_var(key: &str, value: &str, from_user: bool) -> Option<&'static str> {
     if value.contains(['\n', '\r', '\0']) {
         return Some("value contains a line break or NUL");
@@ -3466,6 +3472,7 @@ mod tests {
             "NEXUS_API_URL",
             "NEXUS_TRUSTED_API_URLS",
             "NEXUS_PRIVATE_TOKEN",
+            "NEXUS_TOKEN",
             "HTTPS_PROXY",
             "SSL_CERT_FILE",
             "PATH",
