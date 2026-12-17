@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The event feed accepts `parent_changed`.** Moving a Dispatch into or out of an epic is read without error and raises no notice. Hubs without the work hierarchy keep working as before.
 - **`nexus status` exits 11 instead of 1 when changes are pending.** It exits 20 outside a linked workspace or without login (was 0), and 10 when the start gate refuses, including an answer from Nexus without a start gate (`nexus run` refuses that start). Its JSON keeps the earlier fields and adds the common ones.
 - **`nexus preflight` exits non-zero when something is not ready.** A failed check exits 11, a refusing start gate 10 (also an answer without a start gate), Nexus not reachable 30, nothing linked or not logged in 20; it always exited 0 before.
-- **A `nexus run` refused by the start gate exits 10 instead of 1.** Without login it exits 20, and so does `nexus run --dry-run` outside a linked workspace.
+- **A `nexus run` refused by the start gate exits 10 instead of 1.** Without login it exits 20, and so does `nexus run --dry-run` outside a linked workspace. A dry run also reports a refused token (20) or an unreachable Nexus (30) when the recorded gate would let a real start go ahead offline.
 - **HTTP 502, 503 and 504 count as Nexus not reachable.** They exit 30 like a missing answer.
 
 ### Tests

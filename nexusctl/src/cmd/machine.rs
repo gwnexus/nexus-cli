@@ -328,6 +328,9 @@ pub(crate) fn fail_unfinished(e: &anyhow::Error) {
         return;
     };
     let mut report = Report::new(schema);
+    if schema == "nexus.cli.run.v1" {
+        report.extra.insert("tool".into(), serde_json::Value::Null);
+    }
     report.project_id = std::env::current_dir()
         .ok()
         .and_then(|d| nexus_core::config::resolve_project_id(None, Some(&d)).ok())

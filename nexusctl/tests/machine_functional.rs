@@ -193,6 +193,24 @@ fn answer_without_a_gate_is_a_refusal() {
     assert_eq!(out.code, Some(10), "{}", out.stderr);
 }
 
+/// A dry run on a recorded direct gate still reports a failed export: a
+/// refused token exits 20, no answer 30.
+#[test]
+fn dry_run_on_cached_gate_reports_export_failures() {
+    for (status, code) in [(401, 20), (503, 30)] {
+        let (api, ws) = setup(&gate(false, "direct_provider", None));
+        ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+        api.route("POST", AF_EXPORT, status, json!({"error": "x"}));
+        let out = dry_run(&ws, &api);
+        assert_eq!(out.code, Some(code), "{}", out.stderr);
+        let v = object(&out);
+        assert_eq!(v["decision"], "unknown");
+        assert!(v.as_object().unwrap().contains_key("tool"), "{v}");
+        let out = ws.nexus(&api, &["run", "--dry-run"]);
+        assert_eq!(out.code, Some(code), "{}", out.stderr);
+    }
+}
+
 /// A token the export refuses is "not logged in" in preflight too.
 #[test]
 fn preflight_export_401_exits_20() {
@@ -235,6 +253,9 @@ fn setup_error_still_prints_one_object() {
         assert_ne!(out.code, Some(0), "{}", out.stderr);
         let v = object(&out);
         assert!(v["error"].is_string(), "{v}");
+        if v["schema"] == "nexus.cli.run.v1" {
+            assert!(v.as_object().unwrap().contains_key("tool"), "{v}");
+        }
         assert_eq!(v["exit_code"], json!(out.code.unwrap()), "{v}");
     }
 }

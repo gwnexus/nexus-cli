@@ -310,6 +310,8 @@ pub async fn run(
         out
     });
     let mut report = super::machine::Report::new("nexus.cli.run.v1");
+    // Set once the tool is resolved; `null` in an object for an early error.
+    report.extra.insert("tool".into(), serde_json::Value::Null);
     // Not logged in or not linked: exit 20 for a dry run in both output
     // modes (a real start keeps its own handling below).
     let project = config::resolve_project_id(None, Some(&workspace))
@@ -502,6 +504,25 @@ pub async fn run(
             }
             return Err(e);
         }
+    }
+
+    // A dry run reports why Nexus did not answer even when the recorded
+    // gate would let a real start go ahead offline.
+    if dry_run && (export_unauthorized || export_unreachable) {
+        use super::machine::{Decision, EXIT_NOT_LINKED, EXIT_UNREACHABLE};
+        report.decision = Decision::Unknown;
+        let e = if export_unauthorized {
+            super::machine::exit_error(
+                EXIT_NOT_LINKED,
+                "Nexus refused the token; run 'nexus login'",
+            )
+        } else {
+            super::machine::exit_error(EXIT_UNREACHABLE, "Nexus is not reachable")
+        };
+        if let Some(out) = out.as_ref() {
+            out.fail(report, &e);
+        }
+        return Err(e);
     }
 
     // ── 3. Load .env.nexus.local (secrets override plugin defaults) ─────────
