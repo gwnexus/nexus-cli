@@ -100,7 +100,7 @@ nexus actors run <slug> [-p <prompt>]   Start a local-lane actor as its own Clau
 nexus actors validate|import <path>     Check or import actor profiles (flat or hub export frontmatter)
 nexus actors export --target claude     Print the Claude Code agents and lane actors as JSON
 nexus skills export [--project-id <id>] Export enabled skills as JSON
-nexus preflight                         Run environment readiness checks
+nexus preflight [--json]                Run environment readiness checks
 nexus deinit [--force]                  Remove the files Nexus wrote (edited ones stay)
 nexus shadow on|off [--target T,...]    Hide (or stop hiding) agentic files, the workspace and Nexus internals from Git
 nexus shadow status                     Effective state per target, excluded paths, hook and check summary
@@ -274,7 +274,7 @@ One command per activity; each classifies every file itself:
   fixers commit them with one); pull writes them with exactly one.
 
 ```bash
-nexus status                        # overview with the next action per file (exit 1 if pending)
+nexus status                        # overview with the next action per file (exit 11 if pending)
 nexus diff .claude/rules            # diffs for a file or directory
 nexus push .nexus/AGENTS.md         # push one content file
 nexus push                          # push all modified content
@@ -649,6 +649,42 @@ different `core.sshCommand`, remotes on an SSH host alias, and a local
 | MCP | Agent MCP configurations reference nexus-mcp |
 | Plugin env | Variables and settings the project's plugins need (hub 0.20.0 or later) |
 | Sentry live | The local Sentry token reaches the configured organization (`--no-live` skips) |
+| Start gate | What Nexus answers for the project's start gate (`start-gate`) |
+
+### Machine-readable output and exit codes
+
+`nexus preflight`, `nexus status` and `nexus run --dry-run` take `--json`
+(status and preflight also `--output json`) for scripts and acceptance runs.
+Each prints exactly one JSON object on stdout; every other line, including
+the check rows and the env table, goes to stderr.
+
+```bash
+nexus run --dry-run --json      # nexus.cli.run.v1: asks Nexus, decides the start gate, starts nothing
+nexus status --json             # nexus.cli.status.v1: also the files and the pending flag
+nexus preflight --json          # nexus.cli.preflight.v1
+```
+
+Common fields: `schema`, `cli_version`, `project_id`, `start_gate` (as
+Nexus sent it in this run: `blocked`, `path`, `reason`, `decided_at`; `null`
+without an answer), `decision` (`start`, `refuse` or `unknown`), `checks`
+(each with `id`, `status` `pass`/`warn`/`fail` and `message`), `exit_code`,
+and `error` when the command ended early (an early error still prints one
+object). `run --dry-run` adds `tool`.
+
+The exit code is the same with and without `--json`; the first that applies:
+
+| Code | Meaning |
+|---|---|
+| 20 | not linked to a project, or not logged in (or the token was refused) |
+| 30 | Nexus not reachable (no answer, or 502, 503, 504) |
+| 10 | the start gate refuses the start (also an answer from Nexus without a start gate) |
+| 11 | a check failed (`nexus status`: pending changes) |
+| 0 | ready (`run --dry-run`: would start) |
+| 1 | unexpected error |
+
+A refused `nexus run` without `--dry-run` also exits 10, or 20 without login. In CI, set
+`NEXUS_PRIVATE_TOKEN` or `NEXUS_TOKEN` to a personal access token; no
+credentials file is needed. A repository's env files cannot set either.
 
 **Plugin variables.** The hub lists the environment variables and settings
 the project's plugins need. The CLI asks without sending any local variable

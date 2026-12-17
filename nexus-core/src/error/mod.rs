@@ -40,6 +40,11 @@ pub enum Error {
     #[error("Conflict: {0}")]
     Conflict(String),
 
+    /// The server or a gateway in front of it is not available (HTTP 502,
+    /// 503, 504).
+    #[error("Service unavailable: {0}")]
+    Unavailable(String),
+
     /// Filesystem I/O error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -62,6 +67,16 @@ impl Error {
     /// HTTP status came back; a retry may succeed.
     pub fn is_transport(&self) -> bool {
         matches!(self, Error::Http(e) if e.is_connect() || e.is_request())
+    }
+
+    /// The server could not be reached or did not answer: a transport
+    /// failure, a timeout, or a 502/503/504 from it or a gateway in front.
+    pub fn is_unreachable(&self) -> bool {
+        match self {
+            Error::Http(e) => e.is_connect() || e.is_request() || e.is_timeout(),
+            Error::Unavailable(_) => true,
+            _ => false,
+        }
     }
 }
 

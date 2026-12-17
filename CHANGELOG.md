@@ -11,13 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Dispatch epics in `nexus dispatch status` and the dispatches pane.** On hubs with the work hierarchy, a child Dispatch whose epic is listed too is shown directly below it (`└`), any other child carries its epic's title as a chip, and an epic row shows `epic <done>/<total>` over its children from the hub's rollup, else from the listed children. An incoming epic never counts as waiting on us. `--only epics` and `--only no-epic` narrow the rows; the counters still cover all Dispatches. `--json` rows add `kind`, `parent_id`, `parent_title`, `release_line`, `progress` and `grouped` when the hub sends them.
 - **Runner notices name the epic.** With `nexus dispatch runner titles on`, a notice for a Dispatch in an epic ends with the epic's title, fenced as data like the Dispatch title. Without titles nothing changes.
 - **A gateway start is refused when the bound key can no longer pay.** When Nexus reports the start gate reason `gateway_source_unusable` (the bound key was revoked, disabled or not verified, no binding is left, or the managed fallback cannot pay here), `nexus run` and `nexus actors run` stop with "the key that pays for this project on the Nexus Gateway can no longer pay, so no payer is confirmed" and point to verifying the key again or binding another one; `nexus pull` warns the same way. The backend's message and hint for the warning code `gateway_source_unusable` are quoted like those for an open binding.
+- **Machine-readable output for `nexus preflight`, `nexus status` and `nexus run --dry-run`.** `--json` prints exactly one object on stdout (`nexus.cli.preflight.v1`, `nexus.cli.status.v1`, `nexus.cli.run.v1`) and sends all other text to stderr. Common fields: `schema`, `cli_version`, `project_id`, `start_gate` as Nexus sent it, `decision` (`start`, `refuse`, `unknown`), `checks` (`id`, `status`, `message`), `exit_code` and `error`. `nexus run --dry-run --json` asks Nexus, decides the start gate and resolves the workspace without starting anything. `nexus preflight` now also checks the start gate. An error that ends the command early still prints one object, with `error` and the exit code.
+- **The three commands use fixed exit codes, with and without `--json`.** 20 not linked or not logged in (also when Nexus refuses the token), 30 Nexus not reachable, 10 refused by the start gate, 11 a check failed, 0 ready, 1 unexpected error. Documented in `--help` and the manual pages.
+- **`NEXUS_TOKEN` logs in like `NEXUS_PRIVATE_TOKEN`.** No credentials file is needed; repository env files cannot set it.
 
 ### Changed
 - **The event feed accepts `parent_changed`.** Moving a Dispatch into or out of an epic is read without error and raises no notice. Hubs without the work hierarchy keep working as before.
+- **`nexus status` exits 11 instead of 1 when changes are pending.** It exits 20 outside a linked workspace or without login (was 0), and 10 when the start gate refuses, including an answer from Nexus without a start gate (`nexus run` refuses that start). Its JSON keeps the earlier fields and adds the common ones.
+- **`nexus preflight` exits non-zero when something is not ready.** A failed check exits 11, a refusing start gate 10 (also an answer without a start gate), Nexus not reachable 30, nothing linked or not logged in 20; it always exited 0 before.
+- **A `nexus run` refused by the start gate exits 10 instead of 1.** Without login it exits 20, and so does `nexus run --dry-run` outside a linked workspace. A dry run also reports a refused token (20) or an unreachable Nexus (30) when the recorded gate would let a real start go ahead offline.
+- **HTTP 502, 503 and 504 count as Nexus not reachable.** They exit 30 like a missing answer.
 
 ### Tests
 - Unit tests for epic grouping and progress (hub rollup and local fallback), the incoming epic, the `--only` filter, rows from older hubs, chip sanitising, `parent_changed` events and the epic title in notices.
 - Unit and functional tests for the `gateway_source_unusable` refusal of `nexus run` and `nexus actors run`, its fix text and the quoted backend warning.
+- Functional tests for `run --dry-run --json` (open binding and unreadable setup steps exit 10, a direct-provider project exits 0 with `decision: start`, an unavailable hub exits 30, an unlinked workspace or missing token exits 20 in both output modes, `NEXUS_TOKEN`, a setup error still prints one object), `status --json` and `preflight --json` (an answer without a start gate exits 10, a refused token 20, a pending change 11); unit tests for the exit code order, the decision and the report shape.
 
 ## [0.55.0-rc.1] - 2026-12-09
 
@@ -393,7 +401,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Tests
 - New tests for plugin updates (older, current, pending ref, user scope), version and catalog parsing, option-like ids and sources, and the notice framing; 1001/1001 pass.
-
 
 ## [0.39.5] - 2026-11-09
 
@@ -1265,7 +1272,6 @@ Both are follow-ups to a live `claude-cli` diagnostic pass against Nexus Showcas
 ### Fixed
 - **Claude Code project-scoped MCP config now renders to `.mcp.json` at the project root, not `<agentic_root>/mcp.json` (e.g. `.claude/mcp.json` or `.nexus/mcp.json`)** (blocker for the Claude Code renderer). Per Claude Code's documented MCP installation scopes (code.claude.com/docs/en/mcp), a project-scoped, team-shared, git-committed MCP config must live at `.mcp.json` in the project root; the CLI previously wrote it under the configurable `agentic_root` instead, and a test in `init.rs` actively asserted that a root-level `.mcp.json` must NOT exist, treating the correct format as a "legacy" one. `nexus init`, `nexus pull`, and `nexus run`'s credential auto-sync now consistently read/write `.mcp.json` at the workspace root for the Claude Code projection; `nexus preflight`'s MCP config detection was updated to match. The OpenCode projection (`opencode.json`) and the `agentic_root`-relative convention for all other artifacts (skills, commands, directives, `CLAUDE.md`) are unaffected. `nexus deinit` already removed root `.mcp.json` correctly and required no change. Full workspace test suite (255/255) green, no clippy warnings.
 
-
 ### Added
 - **Project-scoped commands now show which API backend they are targeting and the project's human-readable name, not just its opaque UUID.** `nexus pull`, `nexus push`, `nexus sync status`, `nexus project status`, and `nexus init` now print a consistent `API: <url>` / `Project: <Name> (<uuid>)` banner up front. The name is resolved from the locally linked `.nexus/config.toml` when available (no extra network call), falling back to a live `GET /api/mcp/projects/{id}` lookup otherwise; the UUID always remains visible in parentheses for exact identification, and the raw UUID alone is still shown if the name cannot be resolved (e.g. offline). Addresses feedback that `nexus pull` (and siblings) only ever showed a bare project UUID with no indication of which API URL was in effect, making it hard to spot a workspace silently pointed at the wrong environment. New shared helper module `nexusctl::cmd::display` with 2 new unit tests; full workspace suite: 255/255 green.
 
@@ -1471,8 +1477,6 @@ Both are follow-ups to a live `claude-cli` diagnostic pass against Nexus Showcas
   removed from the index as before.
 
   The same guard applies to `nexus shadow workspace on`.
-
-
 
 ### Added
 
@@ -1939,8 +1943,6 @@ Total test count: 149 → 167 (+18 new tests).
 - Update-check banner no longer shown after a successful `nexus upgrade` —
   the cache is stamped with the newly installed version so the banner is
   suppressed for the remainder of the process and the next 24 h cache window
-
-
 
 ## [0.6.12] - 2026-05-27
 

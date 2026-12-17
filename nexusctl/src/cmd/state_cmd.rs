@@ -12,6 +12,12 @@ use nexus_core::auth::resolve_token;
 use nexus_core::config;
 use nexus_core::hash::sha256_hex;
 
+use super::machine::{
+    exit_code, exit_error, Decision, JsonOut, Report, EXIT_NOT_LINKED, EXIT_UNEXPECTED,
+    EXIT_UNREACHABLE,
+};
+use super::preflight::CheckResult;
+use super::start_gate::Answer;
 use super::workspace_state::{self, Entry, FileClass, Kind, State, WorkspaceState};
 
 /// Resolve workspace, project and client for the linked project.
@@ -60,33 +66,62 @@ fn class_label(class: FileClass) -> &'static str {
 
 /// `nexus status`: auth/project (as before), then executioner and run
 /// target, git identity, and every non-clean file with its class, state and
-/// next action. Returns the exit code: 0 clean, 1 pending.
+/// next action. Returns the fixed exit code (see `machine`): 0 ready, 11
+/// pending changes, 10 refused by the start gate, 20 not linked or not
+/// logged in, 30 Nexus not reachable.
 pub async fn status(api_url: &str, api_url_source: &str, json: bool) -> anyhow::Result<i32> {
+    let out = json.then(|| JsonOut::capture("nexus.cli.status.v1"));
+    let mut report = Report::new("nexus.cli.status.v1");
+    report
+        .extra
+        .insert("api_url".into(), serde_json::json!(api_url));
     if !json {
         super::auth::status(api_url, api_url_source).await?;
     }
 
     let linked = config::load_linked_project(None).ok().flatten();
-    if linked.is_none() || resolve_token().is_none() {
-        if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "api_url": api_url,
-                    "project_id": linked.map(|p| p.id),
-                    "authenticated": resolve_token().is_some(),
-                    "pending": false,
-                }))?
-            );
+    let authenticated = resolve_token().is_some();
+    report.project_id = linked.as_ref().map(|p| p.id.clone());
+    report
+        .extra
+        .insert("authenticated".into(), serde_json::json!(authenticated));
+    report
+        .extra
+        .insert("pending".into(), serde_json::json!(false));
+    if linked.is_none() || !authenticated {
+        report.check(
+            "project",
+            &if linked.is_some() {
+                CheckResult::Pass("linked".into())
+            } else {
+                CheckResult::Fail("not linked to a project; run 'nexus link'".into())
+            },
+        );
+        report.check(
+            "credentials",
+            &if authenticated {
+                CheckResult::Pass("logged in".into())
+            } else {
+                CheckResult::Fail("not logged in; run 'nexus login'".into())
+            },
+        );
+        report.exit_code = EXIT_NOT_LINKED;
+        if let Some(out) = out {
+            out.finish(&report);
         }
-        return Ok(0);
+        return Ok(EXIT_NOT_LINKED);
     }
     let (workspace, project_id, client) = connect(api_url, None)?;
     let state = match workspace_state::load(&client, &project_id, &workspace).await {
         Ok(s) => s,
         Err(e) => {
-            if json {
-                return Err(e);
+            let code = match e.downcast_ref::<nexus_core::Error>() {
+                Some(err) if err.is_unreachable() => EXIT_UNREACHABLE,
+                Some(nexus_core::Error::Unauthorized(_)) => EXIT_NOT_LINKED,
+                _ => EXIT_UNEXPECTED,
+            };
+            if let Some(out) = out {
+                out.fail(report, &exit_error(code, format!("{e:#}")));
             }
             println!();
             println!(
@@ -94,13 +129,34 @@ pub async fn status(api_url: &str, api_url_source: &str, json: bool) -> anyhow::
                 style("!").bold().yellow(),
                 e
             );
-            return Ok(1);
+            return Ok(code);
         }
     };
     let pending = state.pending().count();
     let classification = super::classification::try_fetch(&client, &project_id).await;
+    let answer = Answer::Fresh(
+        state.export.start_gate.clone(),
+        state.export.export_warnings.clone().unwrap_or_default(),
+    );
+    report.gate(&answer);
+    let gate_row = super::start_gate::gate_check(&answer);
+    report.check("start-gate", &gate_row);
+    report.check(
+        "files",
+        &if pending > 0 {
+            CheckResult::Fail(format!("{pending} pending change(s); see nexus diff"))
+        } else {
+            CheckResult::Pass("no pending changes".into())
+        },
+    );
+    report.exit_code = exit_code(
+        false,
+        false,
+        report.decision == Decision::Refuse,
+        pending > 0,
+    );
 
-    if json {
+    if let Some(out) = out {
         let files: Vec<_> = state
             .entries
             .iter()
@@ -113,31 +169,29 @@ pub async fn status(api_url: &str, api_url_source: &str, json: bool) -> anyhow::
                 })
             })
             .collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "api_url": api_url,
-                "project_id": project_id,
-                "executioner": state.export.agent_owner,
-                "run_target": state.export.run_target,
-                "environment": state.environment_label(),
-                "devbox_shell": super::auth::DevboxShell::detect(&workspace).as_str(),
-                "claude_code": state.is_claude.then(|| super::claude_cmd::runtime_details(
-                    &workspace,
-                    &super::claude_render::read_claude_settings(&workspace),
-                    state.export.ccx.as_ref().and_then(|c| c.compatibility.claude_code.as_deref()),
-                    false,
-                )),
-                "classification": classification.as_ref().map(|c| serde_json::json!({
-                    "effective_level": c.effective_level,
-                    "gateway_classification": c.gateway_classification,
-                    "effective_source": c.effective_source,
-                })),
-                "files": files,
-                "pending": pending > 0,
-            }))?
-        );
-        return Ok(i32::from(pending > 0));
+        let extra = serde_json::json!({
+            "executioner": state.export.agent_owner,
+            "run_target": state.export.run_target,
+            "environment": state.environment_label(),
+            "devbox_shell": super::auth::DevboxShell::detect(&workspace).as_str(),
+            "claude_code": state.is_claude.then(|| super::claude_cmd::runtime_details(
+                &workspace,
+                &super::claude_render::read_claude_settings(&workspace),
+                state.export.ccx.as_ref().and_then(|c| c.compatibility.claude_code.as_deref()),
+                false,
+            )),
+            "classification": classification.as_ref().map(|c| serde_json::json!({
+                "effective_level": c.effective_level,
+                "gateway_classification": c.gateway_classification,
+                "effective_source": c.effective_source,
+            })),
+            "files": files,
+            "pending": pending > 0,
+        });
+        if let serde_json::Value::Object(map) = extra {
+            report.extra.extend(map);
+        }
+        out.finish(&report);
     }
 
     println!();
@@ -177,8 +231,10 @@ pub async fn status(api_url: &str, api_url_source: &str, json: bool) -> anyhow::
         }
     }
 
+    super::display::status_line("Start gate:", format_args!("{}", gate_row.message()));
+    println!();
     print_entries(&state);
-    Ok(i32::from(pending > 0))
+    Ok(report.exit_code)
 }
 
 fn print_entries(state: &WorkspaceState) {

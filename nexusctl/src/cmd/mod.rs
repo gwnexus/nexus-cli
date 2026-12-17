@@ -28,6 +28,7 @@ mod init;
 pub(crate) mod json_store;
 mod lane;
 mod link;
+pub(crate) mod machine;
 mod man;
 pub(crate) mod mcp_local;
 pub(crate) mod observer;
@@ -59,8 +60,38 @@ use crate::{
     ShadowAction, SkillsAction, StashAction, SyncAction, WorkspaceAction, WorkspaceShadowAction,
 };
 
+/// The JSON schema of a command run with `--json`, or for status and
+/// preflight with an explicit `--output json` (the machine-readable commands
+/// only; an output preference from the config is known only after reading
+/// it).
+fn json_schema(cli: &Cli) -> Option<&'static str> {
+    let output_json = cli
+        .output
+        .as_deref()
+        .is_some_and(|o| o.eq_ignore_ascii_case("json"));
+    match cli.command {
+        Command::Status {
+            json,
+            agents: false,
+            ..
+        } if json || output_json => Some("nexus.cli.status.v1"),
+        Command::Preflight { json, .. } if json || output_json => Some("nexus.cli.preflight.v1"),
+        Command::Run {
+            json: true,
+            dry_run: true,
+            ..
+        } => Some("nexus.cli.run.v1"),
+        _ => None,
+    }
+}
+
 /// Dispatch the parsed CLI command to the appropriate handler.
 pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
+    // `--json`: capture before anything can fail, the trust guard included,
+    // so every error still ends with one JSON object.
+    if let Some(schema) = json_schema(&cli) {
+        machine::JsonOut::capture(schema);
+    }
     api_trust::guard(&cli)?;
     match cli.command {
         Command::Init {
@@ -183,6 +214,10 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             exit_with(doctor::claude(&api_url, fix, cli.yes, json).await?);
         }
         Command::Status { json, .. } => {
+            if json {
+                // Errors from here on still end with one JSON object.
+                machine::JsonOut::capture("nexus.cli.status.v1");
+            }
             let workspace = std::env::current_dir()?;
             let effective =
                 nexus_core::config::Config::load_effective_with_provenance(Some(&workspace))?;
@@ -493,10 +528,18 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
                 skills_cmd::export(&api_url, project_id.as_deref()).await?;
             }
         },
-        Command::Preflight { no_live } => {
+        Command::Preflight { no_live, json } => {
+            if json {
+                machine::JsonOut::capture("nexus.cli.preflight.v1");
+            }
             let config = nexus_core::config::Config::load_effective(None)?;
             let api_url = cli.resolve_api_url(&config);
-            preflight::run(&api_url, !no_live).await?;
+            let json = json
+                || matches!(
+                    cli.resolve_output(&config),
+                    nexus_core::OutputPreference::Json
+                );
+            preflight::run(&api_url, !no_live, json).await?;
         }
         Command::Config { action } => match action {
             ConfigAction::Show => config_cmd::show()?,
@@ -834,7 +877,11 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             resume,
             ref account,
             ref args,
+            json,
         } => {
+            if json {
+                machine::JsonOut::capture("nexus.cli.run.v1");
+            }
             let config = nexus_core::config::Config::load_effective(None)?;
             let api_url = cli.resolve_api_url(&config);
             let default_tool = config.run.default_tool.clone();
@@ -868,6 +915,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
                 },
                 resume,
                 skip_claude_check,
+                json,
             )
             .await?;
         }

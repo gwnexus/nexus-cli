@@ -898,6 +898,9 @@ impl NexusClient {
             StatusCode::FORBIDDEN => Err(Error::Forbidden(error_msg)),
             StatusCode::NOT_FOUND => Err(Error::NotFound(error_msg)),
             StatusCode::CONFLICT => Err(Error::Conflict(error_msg)),
+            StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT => Err(Error::Unavailable(error_msg)),
             _ => Err(Error::Api(error_msg)),
         }
     }
