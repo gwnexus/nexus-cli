@@ -39,7 +39,7 @@ const ACTIVE: &[&str] = &[
 ];
 const FINISHED: &[&str] = &["resolved", "closed"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Direction {
     In,
@@ -282,23 +282,24 @@ fn progress(id: &str, lists: &Lists) -> Progress {
     p
 }
 
-/// Children whose epic is listed move directly under it; the group keeps
-/// the place of its first row in the sorted list.
+/// Children whose epic is listed in the same direction move directly under
+/// it; the group keeps the place of its first row in the sorted list. A
+/// self-addressed epic is listed both ways and so forms two groups.
 fn group_by_epic(rows: Vec<Row>) -> Vec<Row> {
-    let epics: BTreeSet<String> = rows
+    let epics: BTreeSet<(Direction, String)> = rows
         .iter()
         .filter(|r| r.is_epic())
-        .map(|r| r.id.clone())
+        .map(|r| (r.direction, r.id.clone()))
         .collect();
-    let mut order: Vec<String> = Vec::new();
-    let mut groups: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    let mut order: Vec<(Direction, String)> = Vec::new();
+    let mut groups: BTreeMap<(Direction, String), Vec<Row>> = BTreeMap::new();
     for mut r in rows {
         let key = match r.parent_id.as_ref() {
-            Some(p) if epics.contains(p) && !r.is_epic() => {
+            Some(p) if !r.is_epic() && epics.contains(&(r.direction, p.clone())) => {
                 r.grouped = true;
-                p.clone()
+                (r.direction, p.clone())
             }
-            _ => r.id.clone(),
+            _ => (r.direction, r.id.clone()),
         };
         if !groups.contains_key(&key) {
             order.push(key.clone());
@@ -1014,6 +1015,10 @@ async fn fetch(client: &NexusClient, project_id: &str) -> anyhow::Result<Lists> 
 /// show.
 const MAX_ROLLUPS: usize = 10;
 
+/// How long one refresh waits for rollups in all; the epics not read by
+/// then count what the lists show.
+const ROLLUP_BUDGET: Duration = Duration::from_secs(5);
+
 /// The hub's rollup of each open epic in the lists (`dispatch_get`). An
 /// epic that cannot be read, or a hub without rollups, is left out.
 async fn rollups(client: &NexusClient, lists: &Lists) -> BTreeMap<String, DispatchRollup> {
@@ -1024,10 +1029,18 @@ async fn rollups(client: &NexusClient, lists: &Lists) -> BTreeMap<String, Dispat
         .filter(|d| d.is_epic() && ACTIVE.contains(&d.status.as_str()))
         .map(|d| d.id.as_str())
         .collect();
+    let deadline = tokio::time::Instant::now() + ROLLUP_BUDGET;
     let mut out = BTreeMap::new();
     for id in epics.into_iter().take(MAX_ROLLUPS) {
-        if let Ok(Some(r)) = client.dispatch_get(id).await.map(|g| g.rollup) {
-            out.insert(id.to_string(), r);
+        match tokio::time::timeout_at(deadline, client.dispatch_get(id)).await {
+            Ok(Ok(g)) => {
+                if let Some(r) = g.rollup {
+                    out.insert(id.to_string(), r);
+                }
+            }
+            Ok(Err(_)) => {}
+            // Out of time: the rest fall back to the listed children.
+            Err(_) => break,
         }
     }
     out
@@ -2199,5 +2212,33 @@ mod tests {
         lists.inbox[0].parent_title = Some("Epic\u{1b}[2J\u{1b}]0;x\u{7}".into());
         let text = render_compact(&snap(&lists), NOW).join("\n");
         assert!(!text.contains("\u{1b}[2J") && !text.contains("\u{7}"));
+    }
+
+    #[test]
+    fn test_self_addressed_epic_groups_each_direction() {
+        let lists = Lists {
+            inbox: vec![
+                epic("e1", ME, ME, "open"),
+                child("c1", ME, ME, "open", "e1"),
+            ],
+            outbox: vec![
+                epic("e1", ME, ME, "open"),
+                child("c1", ME, ME, "open", "e1"),
+            ],
+            ..Lists::default()
+        };
+        let s = snap(&lists);
+        let rows: Vec<(Direction, &str)> = s
+            .dispatches
+            .iter()
+            .map(|r| (r.direction, r.id.as_str()))
+            .collect();
+        assert_eq!(rows.len(), 4);
+        // Each child sits directly under the epic of its own direction.
+        for w in rows.windows(2) {
+            if w[1].1 == "c1" {
+                assert_eq!(w[0], (w[1].0, "e1"), "{rows:?}");
+            }
+        }
     }
 }

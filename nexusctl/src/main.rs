@@ -692,8 +692,10 @@ pub enum DispatchAction {
         #[arg(long)]
         json: bool,
 
-        /// List only epics (`epics`) or only rows that belong to no epic
-        /// (`no-epic`); the counters still cover all Dispatches.
+        /// List only epics or only rows without epic
+        ///
+        /// `epics` lists only epics, `no-epic` only rows that belong to no
+        /// epic; the counters still cover all Dispatches.
         #[arg(long, value_parser = ["epics", "no-epic"])]
         only: Option<String>,
     },
