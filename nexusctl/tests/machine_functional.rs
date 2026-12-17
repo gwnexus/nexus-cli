@@ -219,7 +219,9 @@ fn unreadable_config_still_prints_one_object() {
     ws.write(".nexus/config.toml", "not = [valid toml\n");
     for args in [
         &["status", "--json"][..],
+        &["--output", "json", "status"][..],
         &["preflight", "--json", "--no-live"][..],
+        &["--output", "json", "preflight", "--no-live"][..],
         &["run", "--dry-run", "--json"][..],
     ] {
         let out = ws.nexus_env(

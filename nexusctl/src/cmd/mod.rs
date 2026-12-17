@@ -60,16 +60,22 @@ use crate::{
     ShadowAction, SkillsAction, StashAction, SyncAction, WorkspaceAction, WorkspaceShadowAction,
 };
 
-/// The JSON schema of a command run with `--json` (the machine-readable
-/// commands only).
-fn json_schema(command: &Command) -> Option<&'static str> {
-    match command {
+/// The JSON schema of a command run with `--json`, or for status and
+/// preflight with an explicit `--output json` (the machine-readable commands
+/// only; an output preference from the config is known only after reading
+/// it).
+fn json_schema(cli: &Cli) -> Option<&'static str> {
+    let output_json = cli
+        .output
+        .as_deref()
+        .is_some_and(|o| o.eq_ignore_ascii_case("json"));
+    match cli.command {
         Command::Status {
-            json: true,
+            json,
             agents: false,
             ..
-        } => Some("nexus.cli.status.v1"),
-        Command::Preflight { json: true, .. } => Some("nexus.cli.preflight.v1"),
+        } if json || output_json => Some("nexus.cli.status.v1"),
+        Command::Preflight { json, .. } if json || output_json => Some("nexus.cli.preflight.v1"),
         Command::Run {
             json: true,
             dry_run: true,
@@ -83,7 +89,7 @@ fn json_schema(command: &Command) -> Option<&'static str> {
 pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
     // `--json`: capture before anything can fail, the trust guard included,
     // so every error still ends with one JSON object.
-    if let Some(schema) = json_schema(&cli.command) {
+    if let Some(schema) = json_schema(&cli) {
         machine::JsonOut::capture(schema);
     }
     api_trust::guard(&cli)?;
