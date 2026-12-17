@@ -16,15 +16,13 @@
 .DS_Store
 Thumbs.db
 
-# Environment
-.env
-.env.local
-.env.*.local
-.env.build
+# Environment (every env file; templates without values are the only exceptions)
+.env*
+!.env.example
+!.env.*.example
 
 # Test artifacts
 tests/tmp/
-.env.nexus.local
 
 # Key material
 *.pem

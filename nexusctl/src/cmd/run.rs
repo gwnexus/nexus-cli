@@ -3313,11 +3313,6 @@ const REFUSED_ENV_VARS: &[&str] = &[
 /// configuration and command hooks).
 const REFUSED_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_"];
 
-/// Why `key=value` must not be exported, or `None` when it may be.
-///
-/// `from_user` marks a value from the operator's own `.env.nexus.local`:
-/// it may point the model client elsewhere (`ANTHROPIC_*`, `*_BASE_URL`),
-/// which platform defaults in `.nexus/env` may not.
 /// Why a run cannot ask Nexus at all: no token, or no linked project.
 fn not_ready_reason(token: bool, project: bool) -> Option<&'static str> {
     match (token, project) {
@@ -3327,6 +3322,11 @@ fn not_ready_reason(token: bool, project: bool) -> Option<&'static str> {
     }
 }
 
+/// Why `key=value` must not be exported, or `None` when it may be.
+///
+/// `from_user` marks a value from the operator's own `.env.nexus.local`:
+/// it may point the model client elsewhere (`ANTHROPIC_*`, `*_BASE_URL`),
+/// which platform defaults in `.nexus/env` may not.
 pub(crate) fn refused_env_var(key: &str, value: &str, from_user: bool) -> Option<&'static str> {
     if value.contains(['\n', '\r', '\0']) {
         return Some("value contains a line break or NUL");

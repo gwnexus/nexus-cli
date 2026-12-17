@@ -199,6 +199,44 @@ workspace file only when the workspace is linked to the selected project,
 and `rotate --finalize` refuses while the workspace still holds the previous
 token.
 
+### Environment Files
+
+`nexus run` injects `.nexus/env` and `.env.nexus.local` into every agent
+process, so every agent and every tool it starts sees them. Only untracked
+copies count: a copy tracked by git is ignored with a warning, and its
+values are not injected. A variable already set in the shell wins over the
+file. Some variables are never taken from an env file: the Nexus
+connection (`NEXUS_API_URL`, `NEXUS_TRUSTED_API_URLS`, `NEXUS_PRIVATE_TOKEN`,
+`NEXUS_TOKEN`, `NEXUS_GATEWAY_URL`; `nexus run` passes the values it
+resolved itself) and everything that controls code loading, proxies or
+certificate trust (for example `NODE_OPTIONS`, `PYTHONPATH`, `HTTPS_PROXY`,
+`SSL_CERT_FILE`, and every `LD_*`, `DYLD_*` and `GIT_*` variable). Such
+entries take effect only where the file is loaded into the shell (for
+example by the devbox init hook).
+`.env.nexus.local` therefore holds the **nexus layer only**: what the Nexus
+CLI and the agents need (`NEXUS_PRIVATE_TOKEN` or `NEXUS_TOKEN`,
+`NEXUS_API_URL`, `NEXUS_PROJECT_TOKEN` written by `nexus project link`, and
+the values that MCP configs reference as `${NAME}`). Every other variable
+belongs to its own layer:
+
+| Layer | File | What belongs there |
+|---|---|---|
+| app | `.env.<env>` (git-ignored) | What the product reads at runtime, per environment |
+| common | `config/env/common.env` (tracked) | Non-secret values equal in every environment |
+| provider | `.env.shared` (git-ignored) | Tokens of providers and release tooling |
+| nexus | `.env.nexus.local` (git-ignored) | Only what the Nexus CLI and the agents need |
+| plugin | `.nexus/plugin.env` | Written by `nexus pull`; never edit by hand |
+| operator | `~/.config/nexus/...` or a CLI profile | Personal credentials, outside the repository |
+| test | `.env.test`, `.env.e2e` (git-ignored) | Credentials of test and E2E runs |
+
+A variable that has no home yet may sit at the end of `.env.nexus.local`
+with one comment line giving the date and purpose, until it moves to its
+layer. Keep env files that hold secrets at mode `600`.
+
+This repository's own `.env.nexus.local` holds only `NEXUS_API_URL` and
+`NEXUS_PRIVATE_TOKEN` (and `NEXUS_PROJECT_TOKEN` once linked); the CLI needs
+no other environment file.
+
 ### Workspace Files: Status, Diff, Push, Reset, Stash
 
 One command per activity; each classifies every file itself:

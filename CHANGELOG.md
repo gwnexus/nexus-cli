@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- **Environment files follow a layer model.** The README describes `.env.nexus.local` as the nexus layer only (it is injected into every agent process) and lists the file for each other layer. `.gitignore` now ignores every `.env*` file except value-free templates.
+
 ## [0.55.0-rc.2] - 2026-12-17
 
 ### Added
