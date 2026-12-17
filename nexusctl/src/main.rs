@@ -153,8 +153,22 @@ pub enum Command {
     ///
     /// Shows auth and project, the agent environment, git identity, and every
     /// non-clean workspace file with its class (content/projection), state
-    /// and next action. Supports --output json. Exits 1 when changes are
-    /// pending.
+    /// and next action, and the start gate. --json (or --output json) prints
+    /// a nexus.cli.status.v1 object with the files and pending flag next to
+    /// the common fields; pending changes are a failed check (exit 11).
+    ///
+    /// Exit status (the same for nexus preflight, nexus status and nexus
+    /// run --dry-run; the first that applies): 20 not linked to a project
+    /// or not logged in, 30 Nexus not reachable (no answer, 502, 503 or
+    /// 504), 10 the start gate refuses the start, 11 a check failed, 0
+    /// ready, 1 unexpected error.
+    ///
+    /// With --json one object goes to stdout and all other text to stderr.
+    /// Common fields: schema, cli_version, project_id, start_gate (as Nexus
+    /// sent it in this run, null without an answer), decision (start,
+    /// refuse or unknown), checks (a list of id, status pass/warn/fail and
+    /// message), exit_code, and error when the command ended early.
+    /// NEXUS_PRIVATE_TOKEN or NEXUS_TOKEN log in without a credentials file.
     ///
     /// With --agents: the local Agent Observability view instead (main
     /// agent, subagents, background processes, state, tool, runtime),
@@ -355,11 +369,34 @@ pub enum Command {
     /// variables and settings the project's plugins need (decided locally;
     /// no variable names or values are sent to the Nexus API), and, for the
     /// Sentry developer tool, whether the local token reaches the Sentry
-    /// organization.
+    /// organization, and the project's start gate. --json prints a
+    /// nexus.cli.preflight.v1 object.
+    ///
+    /// Exit status (the same for nexus preflight, nexus status and nexus
+    /// run --dry-run; the first that applies): 20 not linked to a project
+    /// or not logged in, 30 Nexus not reachable (no answer, 502, 503 or
+    /// 504), 10 the start gate refuses the start, 11 a check failed, 0
+    /// ready, 1 unexpected error.
+    ///
+    /// With --json one object goes to stdout and all other text to stderr.
+    /// Common fields: schema, cli_version, project_id, start_gate (as Nexus
+    /// sent it in this run, null without an answer), decision (start,
+    /// refuse or unknown), checks (a list of id, status pass/warn/fail and
+    /// message), exit_code, and error when the command ended early.
+    /// NEXUS_PRIVATE_TOKEN or NEXUS_TOKEN log in without a credentials file.
     Preflight {
         /// Skip the live check against developer tool APIs (Sentry)
         #[arg(long)]
         no_live: bool,
+
+        /// Print one JSON object (nexus.cli.preflight.v1) on stdout
+        ///
+        /// The check rows go to stderr. The exit code is the same with and
+        /// without --json: 0 ready, 10 refused by the start gate, 11 a check
+        /// failed, 20 not linked or not logged in, 30 Nexus not reachable,
+        /// 1 unexpected error.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Upgrade the Nexus CLI to the latest release version.
@@ -501,6 +538,24 @@ pub enum Command {
     /// (secrets), runs a pre-launch check, then spawns the tool. After the tool
     /// exits, prints a session summary with duration and git activity.
     /// Shell vars already set are never overwritten.
+    ///
+    /// A start refused by the start gate exits 10. --dry-run --json asks
+    /// Nexus, decides the start gate and resolves the workspace, starts
+    /// nothing, and prints a nexus.cli.run.v1 object (with the tool that
+    /// would start) next to the common fields.
+    ///
+    /// Exit status (the same for nexus preflight, nexus status and nexus
+    /// run --dry-run; the first that applies): 20 not linked to a project
+    /// or not logged in, 30 Nexus not reachable (no answer, 502, 503 or
+    /// 504), 10 the start gate refuses the start, 11 a check failed, 0
+    /// ready, 1 unexpected error.
+    ///
+    /// With --json one object goes to stdout and all other text to stderr.
+    /// Common fields: schema, cli_version, project_id, start_gate (as Nexus
+    /// sent it in this run, null without an answer), decision (start,
+    /// refuse or unknown), checks (a list of id, status pass/warn/fail and
+    /// message), exit_code, and error when the command ended early.
+    /// NEXUS_PRIVATE_TOKEN or NEXUS_TOKEN log in without a credentials file.
     Run {
         /// Tool binary to launch instead of the run target
         ///
@@ -513,6 +568,14 @@ pub enum Command {
         /// Print resolved env block and exit without launching the tool.
         #[arg(long)]
         dry_run: bool,
+
+        /// With --dry-run: print one JSON object (nexus.cli.run.v1)
+        ///
+        /// The text goes to stderr. Exit codes: 0 would start, 10 refused
+        /// by the start gate, 11 a check failed, 20 not linked or not logged
+        /// in, 30 Nexus not reachable, 1 unexpected error.
+        #[arg(long, requires = "dry_run")]
+        json: bool,
 
         /// Print resolved env block, then confirm before launching.
         #[arg(long)]
@@ -1487,7 +1550,8 @@ async fn main() -> anyhow::Result<()> {
         for cause in e.chain().skip(1) {
             eprintln!("  {} {}", style("Caused by:").dim(), cause);
         }
-        std::process::exit(1);
+        // The fixed exit code a command set (preflight, status, run), else 1.
+        std::process::exit(cmd::machine::code_of(&e));
     }
 
     Ok(())
@@ -2343,7 +2407,15 @@ mod tests {
     #[test]
     fn test_parse_preflight() {
         let cli = Cli::try_parse_from(["nexus", "preflight"]).unwrap();
-        assert!(matches!(cli.command, Command::Preflight { no_live: false }));
+        assert!(matches!(
+            cli.command,
+            Command::Preflight {
+                no_live: false,
+                json: false
+            }
+        ));
+        let cli = Cli::try_parse_from(["nexus", "preflight", "--json"]).unwrap();
+        assert!(matches!(cli.command, Command::Preflight { json: true, .. }));
     }
 
     #[test]

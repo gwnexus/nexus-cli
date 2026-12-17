@@ -9,6 +9,9 @@
 
 use console::style;
 use nexus_core::api::NexusClient;
+
+use super::machine::{exit_code, JsonOut, Report};
+use super::start_gate::Answer;
 use nexus_core::auth::{mask_token, resolve_token};
 use nexus_core::config::Config;
 use std::process::Command as Proc;
@@ -50,6 +53,7 @@ impl CheckResult {
 
 /// Display a single check result line.
 pub(crate) fn print_check(label: &str, result: &CheckResult) {
+    super::machine::shown(label, result);
     let (icon, msg) = match result {
         CheckResult::Info(m) => (style("INFO").bold().blue(), m.as_str()),
         CheckResult::Pass(m) => (style("PASS").bold().green(), m.as_str()),
@@ -162,10 +166,7 @@ fn check_credentials() -> (CheckResult, Option<String>) {
     match resolve_token() {
         Some(token) => {
             let prefix = mask_token(&token);
-            let from_env = std::env::var("NEXUS_PRIVATE_TOKEN")
-                .ok()
-                .filter(|v| !v.is_empty())
-                .is_some();
+            let from_env = nexus_core::auth::env_token().is_some();
             let label = if from_env {
                 format!("{} (env)", prefix)
             } else {
@@ -180,21 +181,90 @@ fn check_credentials() -> (CheckResult, Option<String>) {
     }
 }
 
+/// What the API check learned, for the exit code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Api {
+    Ok,
+    NoToken,
+    /// The token was refused: not logged in.
+    Unauthorized,
+    Unreachable,
+    Error,
+}
+
 /// Check: API reachability (requires auth)
-async fn check_api(api_url: &str, token: Option<String>) -> CheckResult {
+async fn check_api(api_url: &str, token: Option<String>) -> (CheckResult, Api) {
     if token.is_none() {
-        return CheckResult::Warn("Skipped (no credentials)".into());
+        return (
+            CheckResult::Warn("Skipped (no credentials)".into()),
+            Api::NoToken,
+        );
     }
 
     match NexusClient::new(api_url, token) {
         Ok(client) => match client.auth_status().await {
-            Ok(status) => CheckResult::Pass(format!(
-                "{} ({})",
-                status.user.email, status.user.platform_role
-            )),
-            Err(e) => CheckResult::Fail(format!("API error: {}", e)),
+            Ok(status) => (
+                CheckResult::Pass(format!(
+                    "{} ({})",
+                    status.user.email, status.user.platform_role
+                )),
+                Api::Ok,
+            ),
+            Err(e) => {
+                let api = if e.is_unreachable() {
+                    Api::Unreachable
+                } else if matches!(e, nexus_core::Error::Unauthorized(_)) {
+                    Api::Unauthorized
+                } else {
+                    Api::Error
+                };
+                (CheckResult::Fail(format!("API error: {}", e)), api)
+            }
         },
-        Err(e) => CheckResult::Fail(format!("Client error: {}", e)),
+        Err(e) => (
+            CheckResult::Fail(format!("Client error: {}", e)),
+            Api::Error,
+        ),
+    }
+}
+
+/// Check: the start gate of the linked project, from the agent-files
+/// export. Also returns the answer and whether Nexus could not be reached.
+async fn check_start_gate(
+    api_url: &str,
+    token: Option<&str>,
+    project_id: Option<&str>,
+) -> (CheckResult, Answer, bool) {
+    let (Some(token), Some(project_id)) = (token, project_id) else {
+        return (
+            CheckResult::Warn("Skipped (no credentials or no linked project)".into()),
+            Answer::NotAsked,
+            false,
+        );
+    };
+    let client = match NexusClient::new(api_url, Some(token.to_string())) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                CheckResult::Fail(format!("Client error: {e}")),
+                Answer::NotAsked,
+                false,
+            )
+        }
+    };
+    match client.export_agent_files(project_id).await {
+        Ok(export) => {
+            let answer = Answer::Fresh(
+                export.start_gate,
+                export.export_warnings.unwrap_or_default(),
+            );
+            (super::start_gate::gate_check(&answer), answer, false)
+        }
+        Err(e) => (
+            CheckResult::Fail(format!("could not ask Nexus: {e}")),
+            Answer::NotAsked,
+            e.is_unreachable(),
+        ),
     }
 }
 
@@ -248,8 +318,11 @@ fn check_mcp_configs() -> CheckResult {
     }
 }
 
-/// Run all preflight checks.
-pub async fn run(api_url: &str, live: bool) -> anyhow::Result<()> {
+/// Run all preflight checks. Ends the process with the fixed exit code
+/// (see `machine`) when it is not 0; with `json` it prints one
+/// `nexus.cli.preflight.v1` object on stdout and the text on stderr.
+pub async fn run(api_url: &str, live: bool, json: bool) -> anyhow::Result<()> {
+    let out = json.then(JsonOut::capture);
     println!();
     println!("{} Nexus Preflight Check", style(">>").bold().cyan());
     println!();
@@ -278,7 +351,7 @@ pub async fn run(api_url: &str, live: bool) -> anyhow::Result<()> {
     print_check("config", &config_check);
     let (creds_check, token) = check_credentials();
     print_check("credentials", &creds_check);
-    let api_check = check_api(api_url, token.clone()).await;
+    let (api_check, api) = check_api(api_url, token.clone()).await;
     print_check("api", &api_check);
     println!();
 
@@ -305,6 +378,13 @@ pub async fn run(api_url: &str, live: bool) -> anyhow::Result<()> {
     }
     println!();
 
+    // ── Start gate ──
+    println!("  {}", style("Start").bold().underlined());
+    let (gate_check, answer, gate_unreachable) =
+        check_start_gate(api_url, token.as_deref(), project_id.as_deref()).await;
+    print_check("start-gate", &gate_check);
+    println!();
+
     // ── Summary ──
     let mut all_checks: Vec<&CheckResult> = vec![
         &git,
@@ -321,6 +401,7 @@ pub async fn run(api_url: &str, live: bool) -> anyhow::Result<()> {
         all_checks.push(c);
     }
     all_checks.extend(plugin_checks.iter().map(|(_, c)| c));
+    all_checks.push(&gate_check);
     let fail_count = all_checks.iter().filter(|c| c.is_fail()).count();
     let warn_count = all_checks
         .iter()
@@ -354,6 +435,38 @@ pub async fn run(api_url: &str, live: bool) -> anyhow::Result<()> {
     }
     println!();
 
+    let mut report = Report::new("nexus.cli.preflight.v1");
+    report.project_id = project_id.clone();
+    report.gate(&answer);
+    let mut labelled: Vec<(&str, &CheckResult)> =
+        vec![("git", &git), ("node", &node), ("npm", &npm), ("npx", &npx)];
+    if let Some(ref c) = claude {
+        labelled.push(("claude", c));
+    }
+    labelled.extend([
+        ("config", &config_check),
+        ("credentials", &creds_check),
+        ("api", &api_check),
+        ("project", &workspace),
+        ("mcp-configs", &mcp),
+    ]);
+    labelled.extend(plugin_checks.iter().map(|(l, c)| (&**l, c)));
+    labelled.push(("start-gate", &gate_check));
+    for (label, c) in labelled {
+        report.check(label, c);
+    }
+    report.exit_code = exit_code(
+        matches!(api, Api::NoToken | Api::Unauthorized) || project_id.is_none(),
+        api == Api::Unreachable || gate_unreachable,
+        report.decision == super::machine::Decision::Refuse,
+        fail_count > 0,
+    );
+    if let Some(out) = out {
+        out.finish(&report);
+    }
+    if report.exit_code != 0 {
+        std::process::exit(report.exit_code);
+    }
     Ok(())
 }
 

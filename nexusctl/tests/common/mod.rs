@@ -212,28 +212,35 @@ impl Workspace {
 
     /// Run `nexus <args>` against `api` without a terminal.
     pub fn nexus(&self, api: &MockApi, args: &[&str]) -> Run {
-        let out = Command::new(env!("CARGO_BIN_EXE_nexus"))
-            .args(args)
+        self.nexus_env(api, args, &[("NEXUS_PRIVATE_TOKEN", "test-token")])
+    }
+
+    /// `nexus` with `env` instead of the default token variable.
+    pub fn nexus_env(&self, api: &MockApi, args: &[&str], env: &[(&str, &str)]) -> Run {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus"));
+        cmd.args(args)
             .current_dir(&self.dir)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.home)
             .env("NEXUS_API_URL", &api.url)
-            .env("NEXUS_PRIVATE_TOKEN", "test-token")
             .env("NEXUS_NO_CODE_SIGNALS", "1")
             .env("NEXUS_SKIP_PLUGIN_SYNC", "1")
             .env("NO_COLOR", "1")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        Run::from(out)
+            .stdin(Stdio::null());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        Run::from(cmd.output().unwrap())
     }
 }
 
 /// The outcome of one `nexus` run.
 pub struct Run {
     pub ok: bool,
+    /// The exit code; `None` when a signal ended the process.
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -242,6 +249,7 @@ impl From<Output> for Run {
     fn from(o: Output) -> Self {
         Self {
             ok: o.status.success(),
+            code: o.status.code(),
             stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
         }

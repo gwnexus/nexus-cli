@@ -28,6 +28,7 @@ mod init;
 pub(crate) mod json_store;
 mod lane;
 mod link;
+pub(crate) mod machine;
 mod man;
 pub(crate) mod mcp_local;
 pub(crate) mod observer;
@@ -493,10 +494,15 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
                 skills_cmd::export(&api_url, project_id.as_deref()).await?;
             }
         },
-        Command::Preflight { no_live } => {
+        Command::Preflight { no_live, json } => {
             let config = nexus_core::config::Config::load_effective(None)?;
             let api_url = cli.resolve_api_url(&config);
-            preflight::run(&api_url, !no_live).await?;
+            let json = json
+                || matches!(
+                    cli.resolve_output(&config),
+                    nexus_core::OutputPreference::Json
+                );
+            preflight::run(&api_url, !no_live, json).await?;
         }
         Command::Config { action } => match action {
             ConfigAction::Show => config_cmd::show()?,
@@ -834,6 +840,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             resume,
             ref account,
             ref args,
+            json,
         } => {
             let config = nexus_core::config::Config::load_effective(None)?;
             let api_url = cli.resolve_api_url(&config);
@@ -868,6 +875,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
                 },
                 resume,
                 skip_claude_check,
+                json,
             )
             .await?;
         }

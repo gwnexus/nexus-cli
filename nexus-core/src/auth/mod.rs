@@ -180,10 +180,22 @@ impl std::fmt::Display for TokenSource {
     }
 }
 
+/// Environment variables that carry a personal access token, in order.
+pub const TOKEN_ENV_VARS: &[&str] = &["NEXUS_PRIVATE_TOKEN", "NEXUS_TOKEN"];
+
+/// The token from the environment, if one of [`TOKEN_ENV_VARS`] is set.
+pub fn env_token() -> Option<String> {
+    TOKEN_ENV_VARS
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .find(|t| !t.is_empty())
+}
+
 /// Resolve an authentication token from available sources.
 ///
 /// Checks in order:
-/// 1. `NEXUS_PRIVATE_TOKEN` environment variable (useful for CI/CD and MCP servers)
+/// 1. `NEXUS_PRIVATE_TOKEN`, then `NEXUS_TOKEN` environment variable (CI/CD,
+///    MCP servers; no credentials file needed)
 /// 2. Project-local `.nexus/credentials.toml` (current workspace only)
 /// 3. Global `~/.config/nexus/credentials.toml`
 ///
@@ -195,10 +207,8 @@ pub fn resolve_token() -> Option<String> {
 /// Same as [`resolve_token`], but also reports which layer supplied the
 /// token (env / local / global).
 pub fn resolve_token_with_source() -> Option<(String, TokenSource)> {
-    if let Ok(token) = std::env::var("NEXUS_PRIVATE_TOKEN") {
-        if !token.is_empty() {
-            return Some((token, TokenSource::Env));
-        }
+    if let Some(token) = env_token() {
+        return Some((token, TokenSource::Env));
     }
     if let Ok(local_path) = Credentials::local_path(None) {
         if local_credentials_usable(&local_path) {

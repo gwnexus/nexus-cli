@@ -78,6 +78,25 @@ pub(crate) fn blocked_message(gate: &StartGate) -> Option<String> {
         .then(|| format!("{}. {}", reason_text(reason), fix_text(reason)))
 }
 
+/// The start gate as a check row: a block fails, an allowed start passes,
+/// a missing gate or answer warns.
+pub(crate) fn gate_check(answer: &Answer) -> super::preflight::CheckResult {
+    use super::preflight::CheckResult;
+    match answer {
+        Answer::Fresh(Some(g), _) => match blocked_message(g) {
+            Some(message) => CheckResult::Fail(format!("blocked: {message}")),
+            None => CheckResult::Pass(format!(
+                "allows a start on {}",
+                g.path.as_deref().unwrap_or("an unknown path")
+            )),
+        },
+        Answer::Fresh(None, _) => CheckResult::Warn(
+            "this Nexus does not report a start gate; a gateway start is refused".into(),
+        ),
+        Answer::NotAsked => CheckResult::Warn("Nexus was not asked".into()),
+    }
+}
+
 /// The gate the last pull or online run recorded for the linked project
 /// `project_id`; `None` when none is recorded, another project is linked, or
 /// the config cannot be read.

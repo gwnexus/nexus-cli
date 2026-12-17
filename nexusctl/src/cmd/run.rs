@@ -300,8 +300,33 @@ pub async fn run(
     dispatch_pane: Option<bool>,
     resume: bool,
     skip_claude_check: bool,
+    json: bool,
 ) -> anyhow::Result<()> {
     let workspace = env::current_dir()?;
+    // `--dry-run --json`: the text goes to stderr, one object to stdout.
+    let out = json.then(|| {
+        let out = super::machine::JsonOut::capture();
+        super::machine::record_checks();
+        out
+    });
+    let mut report = super::machine::Report::new("nexus.cli.run.v1");
+    if let Some(out) = out.as_ref() {
+        let project = config::resolve_project_id(None, Some(&workspace))
+            .ok()
+            .filter(|id| !id.is_empty());
+        report.project_id = project.clone();
+        let reason = match (resolve_token().is_some(), project.is_some()) {
+            (false, _) => Some("not logged in; run 'nexus login'"),
+            (_, false) => Some("not linked to a project; run 'nexus link'"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            out.fail(
+                report,
+                &super::machine::exit_error(super::machine::EXIT_NOT_LINKED, reason),
+            );
+        }
+    }
 
     // ── 0. Devbox shell ──────────────────────────────────────────────────────
     // A devbox project started outside its shell misses the devbox packages
@@ -370,6 +395,10 @@ pub async fn run(
     let mut code_report = None;
     // What this run's export says about the start gate.
     let mut gate_answer = super::start_gate::Answer::NotAsked;
+    // Why the export did not answer: Nexus not reachable, or the token
+    // refused (fixed exit codes 30 and 20).
+    let mut export_unreachable = false;
+    let mut export_unauthorized = false;
     if !no_db {
         if let Some(token) = resolve_token() {
             if let Ok(client) = NexusClient::new(api_url, Some(token)) {
@@ -380,7 +409,12 @@ pub async fn run(
                         code_report =
                             super::code_signals::spawn_for_run(&client, &project_id, &workspace);
                     }
-                    if let Ok(af_export) = client.export_agent_files(&project_id).await {
+                    let export = client.export_agent_files(&project_id).await;
+                    if let Err(e) = export.as_ref() {
+                        export_unreachable = e.is_unreachable();
+                        export_unauthorized = matches!(e, nexus_core::Error::Unauthorized(_));
+                    }
+                    if let Ok(af_export) = export {
                         // Merge: af_export wins (fresher)
                         if let Some(owner) = af_export.agent_owner.filter(|v| !v.is_empty()) {
                             agent_owner = Some(owner);
@@ -434,13 +468,43 @@ pub async fn run(
         .or(linked.map(|p| p.id))
         .unwrap_or_default();
     let cached_gate = super::start_gate::cached(&workspace, &gate_project);
-    if let Some(note) = super::start_gate::decide(
+    report.gate(&gate_answer);
+    match super::start_gate::decide(
         super::start_gate::Start::Session,
         &gate_project,
         &gate_answer,
         cached_gate.as_ref(),
-    )? {
-        println!("   {} {note}", style("~").bold().cyan());
+    ) {
+        Ok(note) => {
+            if let Some(note) = note {
+                println!("   {} {note}", style("~").bold().cyan());
+                report.check("start-gate", &CheckResult::Pass(note));
+            } else {
+                report.check("start-gate", &super::start_gate::gate_check(&gate_answer));
+            }
+            report.decision = super::machine::Decision::Start;
+        }
+        Err(e) => {
+            // A refusal for want of an answer counts as what kept Nexus
+            // from answering.
+            use super::machine::{Decision, EXIT_GATE_REFUSED, EXIT_NOT_LINKED, EXIT_UNREACHABLE};
+            let code = if export_unreachable {
+                report.decision = Decision::Unknown;
+                EXIT_UNREACHABLE
+            } else if export_unauthorized {
+                report.decision = Decision::Unknown;
+                EXIT_NOT_LINKED
+            } else {
+                report.decision = Decision::Refuse;
+                EXIT_GATE_REFUSED
+            };
+            let e = super::machine::exit_error(code, format!("{e:#}"));
+            if let Some(out) = out.as_ref() {
+                report.check("start-gate", &CheckResult::Fail(e.to_string()));
+                out.fail(report, &e);
+            }
+            return Err(e);
+        }
     }
 
     // ── 3. Load .env.nexus.local (secrets override plugin defaults) ─────────
@@ -641,6 +705,16 @@ pub async fn run(
         print_env_table(&workspace, effective_tool, &to_inject, &skipped, args);
         print_gh_env_plan(&gh_outcome, &to_inject);
         if dry_run {
+            if let Some(out) = out.as_ref() {
+                let mut checks = report.checks.clone();
+                checks.extend(super::machine::recorded_checks());
+                report.checks = checks;
+                report.exit_code = super::machine::exit_code(false, false, false, report.failed());
+                report
+                    .extra
+                    .insert("tool".into(), serde_json::json!(effective_tool));
+                out.finish(&report);
+            }
             return Ok(());
         }
         // show_env: wait for user confirmation
@@ -3213,6 +3287,7 @@ const REFUSED_ENV_VARS: &[&str] = &[
     "NEXUS_API_URL",
     "NEXUS_TRUSTED_API_URLS",
     "NEXUS_PRIVATE_TOKEN",
+    "NEXUS_TOKEN",
     "NEXUS_GATEWAY_URL",
 ];
 
@@ -4106,7 +4181,9 @@ mod tests {
                 resume,
                 account,
                 args,
+                json,
             } => {
+                assert!(!json);
                 assert!(!plain);
                 assert!(!actor_panes);
                 assert!(!dispatch_pane);
@@ -4126,6 +4203,22 @@ mod tests {
             }
             _ => panic!("expected Run"),
         }
+    }
+
+    #[test]
+    fn test_parse_cli_run_json_needs_dry_run() {
+        use crate::{Cli, Command};
+        use clap::Parser;
+        assert!(Cli::try_parse_from(["nexus", "run", "--json"]).is_err());
+        let cli = Cli::try_parse_from(["nexus", "run", "--dry-run", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Run {
+                dry_run: true,
+                json: true,
+                ..
+            }
+        ));
     }
 
     #[test]
