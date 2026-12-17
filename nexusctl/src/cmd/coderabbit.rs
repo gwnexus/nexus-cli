@@ -140,15 +140,14 @@ pub(crate) fn apply(root: &Path, cfg: Option<&GitConfig>) -> Option<Outcome> {
     };
     // The file changed while it was edited (an editor saved it): keep that
     // version; the next pull applies the mode to it.
-    let now = match std::fs::read_to_string(&path) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+    match unchanged_since(&path, current.as_deref()) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Some(Outcome::Skipped(format!(
+                "{name} changed while it was edited; run the pull again"
+            )))
+        }
         Err(e) => return Some(Outcome::Skipped(format!("{name} cannot be read: {e}"))),
-    };
-    if now != current {
-        return Some(Outcome::Skipped(format!(
-            "{name} changed while it was edited; run the pull again"
-        )));
     }
     if let Err(e) = write_atomically(&path, &next) {
         return Some(Outcome::Skipped(format!("{name} cannot be written: {e}")));
@@ -158,6 +157,16 @@ pub(crate) fn apply(root: &Path, cfg: Option<&GitConfig>) -> Option<Outcome> {
     } else {
         Outcome::Created(name)
     })
+}
+
+/// Whether `path` still holds `snapshot` (`None`: no file).
+fn unchanged_since(path: &Path, snapshot: Option<&str>) -> std::io::Result<bool> {
+    let now = match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    Ok(now.as_deref() == snapshot)
 }
 
 /// Write `text` to a temporary file next to `path` and move it into place,
@@ -1026,8 +1035,7 @@ chat:
     }
 
     #[test]
-    fn test_round_five_shapes() {
-        // A comment on a value-less labels key stays.
+    fn test_label_key_comment_is_kept() {
         let text = "reviews:\n  auto_review:\n    enabled: true\n    labels: # repository policy\n      - old\n";
         assert_eq!(
             release(text).unwrap().unwrap(),
@@ -1037,41 +1045,43 @@ chat:
             off(text).unwrap().unwrap(),
             "reviews:\n  auto_review:\n    enabled: false\n    # repository policy\n"
         );
-        // CRLF stays CRLF; mixed endings are not edited.
+    }
+
+    #[test]
+    fn test_crlf_is_preserved_and_mixed_endings_refused() {
         let crlf = "language: en\r\nreviews:\r\n  auto_review:\r\n    enabled: false\r\n";
         assert_eq!(
             release(crlf).unwrap().unwrap(),
             "language: en\r\nreviews:\r\n  auto_review:\r\n    enabled: true\r\n    labels: [\"review\"]\r\n"
         );
         assert!(release("a: 1\r\nb: 2\n").is_err());
-        // Aliases are refused before parsing; a star in quotes or comments is fine.
+    }
+
+    #[test]
+    fn test_alias_is_refused_before_parsing() {
+        // A star in quotes or comments is no alias.
         let bomb = "a: &a [x, x]\nb: &b [*a, *a]\nc: [*b, *b]\n";
         assert!(release(bomb).is_err());
         assert!(release("path_filters: [\"!dist/**\"] # all *.js\n")
             .unwrap()
             .is_some());
+    }
+
+    #[test]
+    fn test_oversize_file_is_refused() {
         assert!(release(&"a: 1\n".repeat(60_000)).is_err());
     }
 
     #[test]
-    fn test_concurrent_change_is_kept() {
-        // apply re-reads the file before replacing it; simulated by checking
-        // that an unchanged snapshot still writes (the race itself cannot be
-        // staged without hooks).
+    fn test_unchanged_since_detects_a_concurrent_change() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(".coderabbit.yaml"), "language: en\n").unwrap();
-        let c = GitConfig {
-            pr_review: Some(PrReview {
-                provider: "coderabbit".into(),
-                mode: "off".into(),
-                manage_config: Some(true),
-            }),
-            ..Default::default()
-        };
-        assert_eq!(
-            apply(dir.path(), Some(&c)),
-            Some(Outcome::Changed(".coderabbit.yaml".into()))
-        );
+        let path = dir.path().join(".coderabbit.yaml");
+        assert!(unchanged_since(&path, None).unwrap());
+        std::fs::write(&path, "language: en\n").unwrap();
+        assert!(!unchanged_since(&path, None).unwrap());
+        assert!(unchanged_since(&path, Some("language: en\n")).unwrap());
+        std::fs::write(&path, "language: de\n").unwrap();
+        assert!(!unchanged_since(&path, Some("language: en\n")).unwrap());
     }
 
     #[test]
