@@ -1048,7 +1048,7 @@ pub struct ProjectSummary {
 }
 
 /// Per-project git identity settings (auto-applied by init/pull).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GitConfig {
     pub user_name: Option<String>,
     pub user_email: Option<String>,
@@ -1065,6 +1065,23 @@ pub struct GitConfig {
     /// `None` for projects that have not configured one.
     #[serde(default)]
     pub gh: Option<GhConfig>,
+    /// The PR review bot (`pr_review`); `None` from hubs without it.
+    #[serde(default)]
+    pub pr_review: Option<PrReview>,
+}
+
+/// The project's PR review bot and when it reviews.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrReview {
+    /// `none` or `coderabbit`.
+    #[serde(default)]
+    pub provider: String,
+    /// `off`, `on_request`, `release_merges` or `all_prs`.
+    #[serde(default)]
+    pub mode: String,
+    /// The CLI keeps the repository's bot config in step with `mode`.
+    #[serde(default)]
+    pub manage_config: Option<bool>,
 }
 
 /// Per-project GitHub CLI (`gh`) profile.

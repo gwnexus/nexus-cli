@@ -424,7 +424,7 @@ some parts; without it, every part is pulled.
 |-------|----------------|
 | `skills` | Skill files under the agentic root, OpenCode slash commands, Claude Code's `.claude/skills/` copies, and the removal of skills no longer exported |
 | `directives` | `<agentic_root>/directives.md` |
-| `agents` | Agent files, actors, runtime configs (`opencode.json`, `.mcp.json`), the Claude Code projection, the shadow guard, plugins, the git identity and GitHub account, and the cleanup of the unused projection |
+| `agents` | Agent files, actors, runtime configs (`opencode.json`, `.mcp.json`), the Claude Code projection, the shadow guard, plugins, the git identity and GitHub account, the managed review bot config (`.coderabbit.yaml`), and the cleanup of the unused projection |
 | `tasks` | The `<agentic_root>/TASKS.md` snapshot (cleared when no task is open, only if Nexus wrote it) |
 | `workspace` | devbox workspace files and machine-local scripts |
 
@@ -578,6 +578,36 @@ the same layout).
   - `ERR Access denied at <api_url>`: reachable, but no permission.
   - `-- ... unverified`: authentication already failed or no token is
     configured, so the project binding cannot be confirmed.
+
+### Review Bot Config (`.coderabbit.yaml`)
+
+When the project's PR review settings name CodeRabbit and manage its config
+(`git.pr-review.provider coderabbit`, `git.pr-review.manage-config true`),
+`nexus pull` (unscoped, or `--scope agents`) and `nexus init` keep
+`reviews.auto_review` of the repository's
+`.coderabbit.yaml` (else `.coderabbit.yml`) in step with
+`git.pr-review.mode`:
+
+| Mode | `reviews.auto_review` |
+|---|---|
+| `release_merges` | `enabled: true`, `labels: ["review"]` |
+| `all_prs` | `enabled: true`, `labels: ["!skip-review"]` |
+| `on_request`, `off` | `enabled: false` (no `labels`) |
+
+Only `enabled` and `labels` change; comments, key order and every other
+setting (`drafts`, `base_branches`, ...) stay as they are. Without either
+file, `.coderabbit.yaml` is created with only this block. The pull output
+says whether the file was created, updated or unchanged. A file the editor
+cannot change safely (flow mappings such as `reviews: {...}`, a top level
+that is not a block mapping, anchors, aliases or tags on `enabled` or
+`labels`, a flow list over several lines, quoted keys, tabs, several
+documents or a `...` end marker, a symbolic link) is left as it is with a
+note. Comments next to `labels` are kept when the value changes. Before
+writing, a YAML parser checks the result: it must hold exactly the wanted
+`enabled` and `labels` and equal the original in everything else, or the
+file stays as it is. The file is replaced only once the new content is
+fully written. Without `manage-config`, or with provider `none`, the file is
+never touched.
 
 ### GitHub Account per Project Path (`nexus git`)
 

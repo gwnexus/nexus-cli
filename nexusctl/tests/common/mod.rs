@@ -315,6 +315,8 @@ pub struct Backend {
     pub fork: Option<(&'static str, &'static str)>,
     /// `af_export.start_gate`; `None` leaves it out (an older backend).
     pub start_gate: Option<serde_json::Value>,
+    /// `project.git_config`; `None` leaves it out.
+    pub git_config: Option<serde_json::Value>,
 }
 
 impl Default for Backend {
@@ -330,6 +332,7 @@ impl Default for Backend {
             shadow: None,
             fork: None,
             start_gate: None,
+            git_config: None,
         }
     }
 }
@@ -421,7 +424,7 @@ impl Backend {
             json!({"project": {"id": PROJECT_ID, "name": "demo", "slug": "demo",
                    "description": null, "status": "active",
                    "created_at": "2026-01-01T00:00:00Z", "agent_owner": self.owner,
-                   "agentic_root": ".nexus"}}),
+                   "agentic_root": ".nexus", "git_config": self.git_config}}),
         );
         api.route(
             "POST",

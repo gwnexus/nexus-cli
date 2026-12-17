@@ -10,6 +10,7 @@ pub(crate) mod claude_plugins;
 pub(crate) mod claude_probe;
 pub(crate) mod claude_render;
 pub(crate) mod code_signals;
+mod coderabbit;
 mod config_cmd;
 mod consent;
 mod deinit;

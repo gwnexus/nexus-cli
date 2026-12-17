@@ -2313,6 +2313,12 @@ pub async fn run_with_root_hook(
     // Auto-apply git identity if configured
     if pull_scope("agents") {
         if let Ok(detail) = client.get_project(&project_id).await {
+            // The review bot config, when the project manages it.
+            if let Some(outcome) =
+                super::coderabbit::apply_async(&workspace, detail.project.git_config.as_ref()).await
+            {
+                super::coderabbit::print(&outcome);
+            }
             if let Some(ref git_cfg) = detail.project.git_config {
                 if git_cfg.user_name.is_some() || git_cfg.user_email.is_some() {
                     match super::git::apply_git_config(&workspace, git_cfg) {

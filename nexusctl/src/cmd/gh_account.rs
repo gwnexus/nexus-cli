@@ -1416,6 +1416,7 @@ mod tests {
             commit_gpgsign: None,
             include_co_authored_by: None,
             gh: None,
+            pr_review: None,
         };
         assert_eq!(account_commit_email(&gh, Some(&cfg)), None);
         // Each field independently.
