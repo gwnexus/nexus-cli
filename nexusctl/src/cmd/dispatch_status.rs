@@ -7,14 +7,20 @@
 //! side. The hub returns at most 50 rows per call and has no cursor, so a
 //! count from a full page is shown as `50+`. The command holds no lock: the
 //! runner file is only read, to show its state.
+//!
+//! Epics (work hierarchy): a row with an epic carries the epic's title; a
+//! child whose epic is listed too is grouped under it, and an epic row shows
+//! `terminal/total` over its children (the hub's rollup from
+//! `dispatch_get`, else what the lists show). Hubs without the fields show
+//! plain rows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
 use console::style;
-use nexus_core::api::{DispatchSummary, NexusClient, DISPATCH_LIST_LIMIT};
+use nexus_core::api::{DispatchRollup, DispatchSummary, NexusClient, DISPATCH_LIST_LIMIT};
 use nexus_core::auth::resolve_token;
 use nexus_core::config;
 use serde::Serialize;
@@ -56,6 +62,56 @@ fn waits_on_us(dir: Direction, status: &str) -> bool {
         Direction::In => matches!(status, "open" | "acknowledged" | "blocked"),
         Direction::Out => matches!(status, "waiting_for_requester" | "needs_review"),
     }
+}
+
+/// [`waits_on_us`] for a row: an incoming epic is never ours to take up,
+/// its requester coordinates it.
+fn row_waits_on_us(dir: Direction, d: &DispatchSummary) -> bool {
+    !(dir == Direction::In && d.is_epic()) && waits_on_us(dir, &d.status)
+}
+
+/// Statuses that end a child for an epic's progress.
+const TERMINAL: &[&str] = &["resolved", "closed", "cancelled"];
+
+/// Which rows to list (`--only`); the counters always cover all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowFilter {
+    /// Epics only.
+    Epics,
+    /// Rows that are not part of an epic (epics included).
+    NoEpic,
+}
+
+impl RowFilter {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "epics" => Some(Self::Epics),
+            "no-epic" => Some(Self::NoEpic),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Epics => "epics only",
+            Self::NoEpic => "without epic",
+        }
+    }
+
+    fn keeps(self, r: &Row) -> bool {
+        match self {
+            Self::Epics => r.is_epic(),
+            Self::NoEpic => r.parent_id.is_none(),
+        }
+    }
+}
+
+/// An epic's progress over its children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct Progress {
+    terminal: usize,
+    total: usize,
 }
 
 /// A count and whether it came from a full page (`50+`).
@@ -116,6 +172,27 @@ struct Row {
     created_at: String,
     updated_at: Option<String>,
     waiting_on_us: bool,
+    /// `item` or `epic`; absent from older hubs.
+    #[serde(rename = "kind", skip_serializing_if = "Option::is_none")]
+    item_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_line: Option<String>,
+    /// Epics: children done (resolved, closed, cancelled) of all children.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<Progress>,
+    /// Listed directly under its epic.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    grouped: bool,
+}
+
+impl Row {
+    fn is_epic(&self) -> bool {
+        self.item_kind.as_deref() == Some("epic")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -162,14 +239,81 @@ struct Snapshot {
     /// Projects linked to this one; `None` when the hub does not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     linked_projects: Option<usize>,
+    /// The `--only` filter applied to `dispatches`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    only: Option<RowFilter>,
 }
 
-/// The four lists one refresh reads.
+/// The four lists one refresh reads, and the hub's rollup per listed epic.
+#[derive(Default)]
 struct Lists {
     inbox: Vec<DispatchSummary>,
     outbox: Vec<DispatchSummary>,
     inbox_done: Vec<DispatchSummary>,
     outbox_done: Vec<DispatchSummary>,
+    rollups: BTreeMap<String, DispatchRollup>,
+}
+
+/// Progress of epic `id`: the hub's rollup, else the children the lists show.
+fn progress(id: &str, lists: &Lists) -> Progress {
+    if let Some(r) = lists.rollups.get(id) {
+        return Progress {
+            terminal: r.terminal,
+            total: r.total,
+        };
+    }
+    let mut seen = BTreeSet::new();
+    let mut p = Progress {
+        terminal: 0,
+        total: 0,
+    };
+    for d in lists
+        .inbox
+        .iter()
+        .chain(&lists.outbox)
+        .chain(&lists.inbox_done)
+        .chain(&lists.outbox_done)
+    {
+        if d.parent_id.as_deref() == Some(id) && seen.insert(d.id.as_str()) {
+            p.total += 1;
+            p.terminal += usize::from(TERMINAL.contains(&d.status.as_str()));
+        }
+    }
+    p
+}
+
+/// Children whose epic is listed move directly under it; the group keeps
+/// the place of its first row in the sorted list.
+fn group_by_epic(rows: Vec<Row>) -> Vec<Row> {
+    let epics: BTreeSet<String> = rows
+        .iter()
+        .filter(|r| r.is_epic())
+        .map(|r| r.id.clone())
+        .collect();
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for mut r in rows {
+        let key = match r.parent_id.as_ref() {
+            Some(p) if epics.contains(p) && !r.is_epic() => {
+                r.grouped = true;
+                p.clone()
+            }
+            _ => r.id.clone(),
+        };
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+        }
+        groups.entry(key).or_default().push(r);
+    }
+    order
+        .into_iter()
+        .flat_map(|k| {
+            let mut g = groups.remove(&k).unwrap_or_default();
+            // The epic heads its group; children keep their order.
+            g.sort_by_key(|r| r.grouped);
+            g
+        })
+        .collect()
 }
 
 fn short_id(id: &str) -> String {
@@ -269,7 +413,13 @@ fn snapshot(
             status: d.status.clone(),
             created_at: d.created_at.clone(),
             updated_at: d.updated_at.clone(),
-            waiting_on_us: waits_on_us(direction, &d.status),
+            waiting_on_us: row_waits_on_us(direction, d),
+            item_kind: d.item_kind.clone(),
+            parent_id: d.parent_id.clone(),
+            parent_title: d.parent_title.clone(),
+            release_line: d.release_line.clone(),
+            progress: d.is_epic().then(|| progress(&d.id, lists)),
+            grouped: false,
         })
         .collect();
     // Ours first, then blocking, then the most recent activity.
@@ -286,6 +436,7 @@ fn snapshot(
             .then(b.blocking.cmp(&a.blocking))
             .then(last(b).cmp(&last(a)))
     });
+    let rows = group_by_epic(rows);
 
     let mut peers: BTreeMap<String, Peer> = BTreeMap::new();
     for r in &rows {
@@ -321,7 +472,7 @@ fn snapshot(
         window_days,
         incoming: Incoming {
             open: count(inbox, |d| d.status == "open"),
-            waiting_on_us: count(inbox, |d| waits_on_us(Direction::In, &d.status)),
+            waiting_on_us: count(inbox, |d| row_waits_on_us(Direction::In, d)),
             in_progress: count(inbox, |d| d.status == "in_progress"),
             blocked: count(inbox, |d| d.status == "blocked"),
             resolved: finished(&lists.inbox_done, "resolved", since),
@@ -340,6 +491,15 @@ fn snapshot(
         dispatches: rows,
         error: None,
         linked_projects: None,
+        only: None,
+    }
+}
+
+/// Keep only the rows `only` selects; counters and peers stay as they are.
+fn apply_filter(snap: &mut Snapshot, only: Option<RowFilter>) {
+    snap.only = only;
+    if let Some(f) = only {
+        snap.dispatches.retain(|r| f.keeps(r));
     }
 }
 
@@ -604,6 +764,46 @@ fn marker(r: &Row) -> String {
     }
 }
 
+/// The title column: an epic leads with its progress, a child listed under
+/// its epic hangs from it, any other child carries its epic's title as a
+/// chip cut to `chip_width` characters.
+fn title_cell(r: &Row, chip_width: usize) -> String {
+    let title = printable(&r.title);
+    if r.is_epic() {
+        let p = r
+            .progress
+            .map(|p| format!(" {}/{}", p.terminal, p.total))
+            .unwrap_or_default();
+        return format!("{} {title}", style(format!("epic{p}")).magenta().bold());
+    }
+    if r.grouped {
+        return format!("{} {title}", style("└").dim());
+    }
+    let epic = r
+        .parent_title
+        .as_deref()
+        .map(printable)
+        .filter(|t| !t.trim().is_empty());
+    match epic {
+        Some(epic) => format!(
+            "{} {title}",
+            style(format!(
+                "[{}]",
+                console::truncate_str(epic.trim(), chip_width, "…")
+            ))
+            .magenta()
+        ),
+        None => title,
+    }
+}
+
+/// ` · epics only` when rows are filtered.
+fn filter_note(snap: &Snapshot) -> String {
+    snap.only
+        .map(|f| format!(" · {}", f.label()))
+        .unwrap_or_default()
+}
+
 fn hhmm(refreshed_at: &str) -> &str {
     refreshed_at.get(11..19).unwrap_or(refreshed_at)
 }
@@ -647,11 +847,12 @@ fn render(snap: &Snapshot, now: i64) -> Vec<String> {
     let (i, o) = (&snap.incoming, &snap.outgoing);
     let mut lines = vec![
         format!(
-            "{}  {}   refreshed {}Z   {MANAGER}: {}",
+            "{}  {}   refreshed {}Z   {MANAGER}: {}{}",
             style("Dispatches").bold(),
             style(printable(&snap.project.name)).bold(),
             hhmm(&snap.refreshed_at),
-            printable(&snap.runner.state.to_string())
+            printable(&snap.runner.state.to_string()),
+            filter_note(snap)
         ),
         format!(
             "  in   {} · {} · {} · {}",
@@ -680,7 +881,11 @@ fn render(snap: &Snapshot, now: i64) -> Vec<String> {
     lines.extend(error_line(snap));
     lines.push(String::new());
     if snap.dispatches.is_empty() {
-        lines.push("  No open Dispatches.".into());
+        lines.push(if snap.only.is_some() {
+            "  No open Dispatches match the filter.".into()
+        } else {
+            "  No open Dispatches.".into()
+        });
         return lines;
     }
     lines.push(
@@ -703,7 +908,7 @@ fn render(snap: &Snapshot, now: i64) -> Vec<String> {
             tone_style(fit(&r.status, 21), status_tone(r)),
             age(Some(&r.created_at), now),
             age(r.updated_at.as_deref(), now),
-            sim(r, printable(&r.title))
+            sim(r, title_cell(r, 24))
         ));
     }
     lines.push(String::new());
@@ -725,11 +930,12 @@ fn render_compact(snap: &Snapshot, now: i64) -> Vec<String> {
     let (i, o) = (&snap.incoming, &snap.outgoing);
     let mut lines = vec![
         format!(
-            "{} {}Z {MANAGER} {}",
+            "{} {}Z {MANAGER} {}{}",
             style(console::truncate_str(&printable(&snap.project.name), 20, "…").into_owned())
                 .bold(),
             &hhmm(&snap.refreshed_at)[..5.min(hhmm(&snap.refreshed_at).len())],
-            printable(&snap.runner.state.to_string())
+            printable(&snap.runner.state.to_string()),
+            filter_note(snap)
         ),
         format!(
             "in  {} {} {} {}",
@@ -767,7 +973,7 @@ fn render_compact(snap: &Snapshot, now: i64) -> Vec<String> {
             sim(r, fit(&r.peer, 10)),
             tone_style(fit(status_short(&r.status), 4), status_tone(r)),
             age(r.updated_at.as_deref().or(Some(&r.created_at)), now),
-            sim(r, printable(&r.title))
+            sim(r, title_cell(r, 12))
         ));
     }
     for p in &snap.peers {
@@ -793,12 +999,38 @@ async fn fetch(client: &NexusClient, project_id: &str) -> anyhow::Result<Lists> 
         client.list_dispatches("dispatch_inbox", project_id, FINISHED),
         client.list_dispatches("dispatch_outbox", project_id, FINISHED),
     )?;
-    Ok(Lists {
+    let mut lists = Lists {
         inbox: inbox.dispatches,
         outbox: outbox.dispatches,
         inbox_done: inbox_done.dispatches,
         outbox_done: outbox_done.dispatches,
-    })
+        rollups: BTreeMap::new(),
+    };
+    lists.rollups = rollups(client, &lists).await;
+    Ok(lists)
+}
+
+/// Epics read per refresh for their rollup; the rest count what the lists
+/// show.
+const MAX_ROLLUPS: usize = 10;
+
+/// The hub's rollup of each open epic in the lists (`dispatch_get`). An
+/// epic that cannot be read, or a hub without rollups, is left out.
+async fn rollups(client: &NexusClient, lists: &Lists) -> BTreeMap<String, DispatchRollup> {
+    let epics: BTreeSet<&str> = lists
+        .inbox
+        .iter()
+        .chain(&lists.outbox)
+        .filter(|d| d.is_epic() && ACTIVE.contains(&d.status.as_str()))
+        .map(|d| d.id.as_str())
+        .collect();
+    let mut out = BTreeMap::new();
+    for id in epics.into_iter().take(MAX_ROLLUPS) {
+        if let Ok(Some(r)) = client.dispatch_get(id).await.map(|g| g.rollup) {
+            out.insert(id.to_string(), r);
+        }
+    }
+    out
 }
 
 /// Project names by id, from the project list; empty when it cannot be read.
@@ -819,6 +1051,8 @@ pub struct StatusOptions<'a> {
     pub json: bool,
     /// With --watch: run the Dispatch runner in this process (default).
     pub listen: bool,
+    /// List only epics or only rows without epic.
+    pub only: Option<RowFilter>,
 }
 
 /// `nexus dispatch status`.
@@ -873,6 +1107,7 @@ pub async fn status(api_url: &str, opts: StatusOptions<'_>) -> anyhow::Result<()
             now,
         );
         snap.linked_projects = linked_count(&client, &project_id).await;
+        apply_filter(&mut snap, opts.only);
         if opts.json {
             println!("{}", serde_json::to_string_pretty(&snap)?);
         } else {
@@ -918,23 +1153,21 @@ pub async fn status(api_url: &str, opts: StatusOptions<'_>) -> anyhow::Result<()
                 snap.linked_projects = linked_count(&client, &project_id)
                     .await
                     .or_else(|| last.as_ref().and_then(|l| l.linked_projects));
+                apply_filter(&mut snap, opts.only);
                 last = Some(snap);
             }
             Err(e) => {
                 let snap = last.get_or_insert_with(|| {
-                    snapshot(
+                    let mut s = snapshot(
                         project_name(&names),
                         &names,
-                        &Lists {
-                            inbox: vec![],
-                            outbox: vec![],
-                            inbox_done: vec![],
-                            outbox_done: vec![],
-                        },
+                        &Lists::default(),
                         runner(),
                         opts.window_days,
                         now,
-                    )
+                    );
+                    s.only = opts.only;
+                    s
                 });
                 snap.error = Some(format!(
                     "{} at {}Z",
@@ -1266,6 +1499,10 @@ mod tests {
             closed_at: None,
             created_at: at(3 * 86_400_000),
             updated_at: Some(at(3_600_000)),
+            item_kind: None,
+            parent_id: None,
+            parent_title: None,
+            release_line: None,
         }
     }
 
@@ -1339,6 +1576,7 @@ mod tests {
             ],
             inbox_done: vec![done_recent, done_old],
             outbox_done: vec![out_closed],
+            rollups: BTreeMap::new(),
         }
     }
 
@@ -1383,9 +1621,7 @@ mod tests {
             inbox: (0..DISPATCH_LIST_LIMIT)
                 .map(|n| d(&format!("i{n}"), PEER, ME, "open"))
                 .collect(),
-            outbox: vec![],
-            inbox_done: vec![],
-            outbox_done: vec![],
+            ..Lists::default()
         };
         let s = snap(&lists);
         assert_eq!(s.incoming.open.show(), "50+");
@@ -1552,12 +1788,7 @@ mod tests {
 
     #[test]
     fn test_compact_shows_error_and_empty_state() {
-        let mut s = snap(&Lists {
-            inbox: vec![],
-            outbox: vec![],
-            inbox_done: vec![],
-            outbox_done: vec![],
-        });
+        let mut s = snap(&Lists::default());
         s.error = Some("timeout at 10:00:00Z".into());
         let lines: Vec<String> = render_compact(&s, NOW)
             .iter()
@@ -1574,12 +1805,7 @@ mod tests {
 
     #[test]
     fn test_no_linked_projects_shows_an_info_line() {
-        let empty = || Lists {
-            inbox: vec![],
-            outbox: vec![],
-            inbox_done: vec![],
-            outbox_done: vec![],
-        };
+        let empty = || Lists::default();
         let plain = |s: &Snapshot, compact: bool| -> Vec<String> {
             let lines = if compact {
                 render_compact(s, NOW)
@@ -1614,8 +1840,7 @@ mod tests {
         let lists = Lists {
             inbox: vec![d("s1", ME, ME, "open")],
             outbox: vec![d("s1", ME, ME, "open")],
-            inbox_done: vec![],
-            outbox_done: vec![],
+            ..Lists::default()
         };
         let s = snap(&lists);
         let dirs: Vec<_> = s.dispatches.iter().map(|r| r.direction).collect();
@@ -1821,5 +2046,158 @@ mod tests {
         assert!(out.contains("tab name=\"dispatches\""));
         assert!(out.trim_end().ends_with('}'));
         assert_eq!(layout_with_dispatch_pane("no braces", "n"), None);
+    }
+
+    const OTHER: &str = "00000000-0000-4000-8000-0000000000cc";
+
+    fn epic(id: &str, source: &str, target: &str, status: &str) -> DispatchSummary {
+        let mut e = d(id, source, target, status);
+        e.item_kind = Some("epic".into());
+        e.release_line = Some("0.22.0".into());
+        e
+    }
+
+    fn child(id: &str, source: &str, target: &str, status: &str, parent: &str) -> DispatchSummary {
+        let mut c = d(id, source, target, status);
+        c.item_kind = Some("item".into());
+        c.parent_id = Some(parent.into());
+        c.parent_title = Some(format!("title {parent}"));
+        c
+    }
+
+    /// Our epic e1 with two children to different projects (one done) and
+    /// an incoming child of a peer's epic we do not list.
+    fn epic_lists() -> Lists {
+        let mut done = child("c3", ME, OTHER, "resolved", "e1");
+        done.resolved_at = Some(at(3_600_000));
+        Lists {
+            inbox: vec![
+                child("x1", PEER, ME, "open", "e9"),
+                d("i1", PEER, ME, "in_progress"),
+            ],
+            outbox: vec![
+                child("c1", ME, PEER, "in_progress", "e1"),
+                epic("e1", ME, PEER, "open"),
+                child("c2", ME, OTHER, "waiting_for_requester", "e1"),
+            ],
+            outbox_done: vec![done],
+            ..Lists::default()
+        }
+    }
+
+    fn plain(lines: Vec<String>) -> String {
+        lines
+            .iter()
+            .map(|l| console::strip_ansi_codes(l).to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_children_are_grouped_under_their_listed_epic() {
+        let s = snap(&epic_lists());
+        let ids: Vec<&str> = s.dispatches.iter().map(|r| r.id.as_str()).collect();
+        // The group takes the place of its first row (c2 waits on us).
+        assert_eq!(ids, ["x1", "e1", "c2", "c1", "i1"]);
+        let e1 = &s.dispatches[1];
+        assert_eq!(
+            e1.progress,
+            Some(Progress {
+                terminal: 1,
+                total: 3
+            })
+        );
+        assert!(!e1.grouped && s.dispatches[2].grouped && s.dispatches[3].grouped);
+        assert!(!s.dispatches[0].grouped, "its epic is not listed");
+        let text = plain(render(&s, NOW));
+        assert!(text.contains("epic 1/3 title e1"), "{text}");
+        assert!(text.contains("└ title c2"), "{text}");
+        assert!(text.contains("[title e9] title x1"), "{text}");
+        let compact = plain(render_compact(&s, NOW));
+        assert!(compact.contains("epic 1/3 title e1"), "{compact}");
+        assert!(compact.contains("[title e9] title x1"), "{compact}");
+    }
+
+    #[test]
+    fn test_hub_rollup_wins_over_the_listed_children() {
+        let mut lists = epic_lists();
+        lists.rollups.insert(
+            "e1".into(),
+            serde_json::from_value(serde_json::json!({"total": 5, "terminal": 2})).unwrap(),
+        );
+        let s = snap(&lists);
+        let e1 = s.dispatches.iter().find(|r| r.id == "e1").unwrap();
+        assert_eq!(
+            e1.progress,
+            Some(Progress {
+                terminal: 2,
+                total: 5
+            })
+        );
+    }
+
+    #[test]
+    fn test_incoming_epic_is_never_ours() {
+        let lists = Lists {
+            inbox: vec![epic("e5", PEER, ME, "open"), d("i1", PEER, ME, "open")],
+            ..Lists::default()
+        };
+        let s = snap(&lists);
+        let e5 = s.dispatches.iter().find(|r| r.id == "e5").unwrap();
+        assert!(!e5.waiting_on_us);
+        assert_eq!(s.incoming.waiting_on_us.value, 1);
+        assert_eq!(s.incoming.open.value, 2);
+    }
+
+    #[test]
+    fn test_only_filter_keeps_epics_or_rows_without_epic() {
+        let mut s = snap(&epic_lists());
+        apply_filter(&mut s, Some(RowFilter::Epics));
+        let ids: Vec<&str> = s.dispatches.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["e1"]);
+        assert!(plain(render(&s, NOW)).contains("· epics only"));
+        // Counters still cover everything.
+        assert_eq!(s.outgoing.waiting_on_us.value, 1);
+        let mut s = snap(&epic_lists());
+        apply_filter(&mut s, Some(RowFilter::NoEpic));
+        let ids: Vec<&str> = s.dispatches.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["e1", "i1"]);
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["only"], "no-epic");
+        assert_eq!(RowFilter::parse("epics"), Some(RowFilter::Epics));
+        assert_eq!(RowFilter::parse("all"), None);
+    }
+
+    #[test]
+    fn test_rows_without_hierarchy_fields_stay_plain() {
+        // An older hub sends none of the fields.
+        let row: DispatchSummary = serde_json::from_value(serde_json::json!({
+            "id": "o1", "source_project_id": ME, "target_project_id": PEER,
+            "title": "Old", "type": "question", "priority": "low",
+            "status": "open", "created_at": "2026-11-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert!(!row.is_epic() && row.parent_id.is_none());
+        assert_eq!(row.kind, "question");
+        let s = snap(&Lists {
+            outbox: vec![row],
+            ..Lists::default()
+        });
+        let v = serde_json::to_value(&s).unwrap();
+        let r = &v["dispatches"][0];
+        assert_eq!(r["type"], "question");
+        for key in ["kind", "parent_id", "parent_title", "progress", "grouped"] {
+            assert!(r.get(key).is_none(), "{key} in {r}");
+        }
+        assert!(v.get("only").is_none());
+        assert!(plain(render(&s, NOW)).contains("  Old"));
+    }
+
+    #[test]
+    fn test_epic_chip_cannot_inject_terminal_sequences() {
+        let mut lists = epic_lists();
+        lists.inbox[0].parent_title = Some("Epic\u{1b}[2J\u{1b}]0;x\u{7}".into());
+        let text = render_compact(&snap(&lists), NOW).join("\n");
+        assert!(!text.contains("\u{1b}[2J") && !text.contains("\u{7}"));
     }
 }

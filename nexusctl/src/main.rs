@@ -653,7 +653,9 @@ pub enum DispatchAction {
     /// Show the project's incoming and outgoing Dispatches
     ///
     /// Counters, one row per open Dispatch (highlighted when the next step
-    /// is ours) and a per-peer summary. Read-only.
+    /// is ours) and a per-peer summary. Read-only. Children are listed
+    /// under their epic, an epic row shows done/total over its children,
+    /// and a child whose epic is not listed carries the epic title.
     Status {
         /// Redraw every --interval seconds until interrupted
         ///
@@ -689,6 +691,11 @@ pub enum DispatchAction {
         /// With --watch one JSON line per refresh.
         #[arg(long)]
         json: bool,
+
+        /// List only epics (`epics`) or only rows that belong to no epic
+        /// (`no-epic`); the counters still cover all Dispatches.
+        #[arg(long, value_parser = ["epics", "no-epic"])]
+        only: Option<String>,
     },
 
     /// Manage this machine's Dispatch runner
@@ -2622,6 +2629,14 @@ mod tests {
             Cli::try_parse_from(["nexus", "dispatch", "status", "--interval", "5"]).is_err(),
             "the interval has a 10 s floor"
         );
+        let cli = Cli::try_parse_from(["nexus", "dispatch", "status", "--only", "epics"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Dispatch {
+                action: DispatchAction::Status { ref only, .. }
+            } if only.as_deref() == Some("epics")
+        ));
+        assert!(Cli::try_parse_from(["nexus", "dispatch", "status", "--only", "all"]).is_err());
         let cli = Cli::try_parse_from(["nexus", "run", "--actor-panes", "--resume"]).unwrap();
         assert!(matches!(
             cli.command,
