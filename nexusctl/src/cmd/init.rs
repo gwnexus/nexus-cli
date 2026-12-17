@@ -696,12 +696,14 @@ pub async fn run(
                 );
 
                 // The review bot config, when the project manages it.
-                if let Some(outcome) = super::coderabbit::apply(
+                if let Some(outcome) = super::coderabbit::apply_async(
                     &target,
                     project_detail
                         .as_ref()
                         .and_then(|d| d.project.git_config.as_ref()),
-                ) {
+                )
+                .await
+                {
                     super::coderabbit::print(&outcome);
                 }
 

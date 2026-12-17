@@ -88,6 +88,16 @@ fn config_path(root: &Path) -> PathBuf {
     }
 }
 
+/// [`apply`] on a blocking thread (it reads, syncs and renames files).
+pub(crate) async fn apply_async(root: &Path, cfg: Option<&GitConfig>) -> Option<Outcome> {
+    managed(cfg)?;
+    let root = root.to_path_buf();
+    let cfg = cfg.cloned();
+    tokio::task::spawn_blocking(move || apply(&root, cfg.as_ref()))
+        .await
+        .unwrap_or_else(|e| Some(Outcome::Skipped(format!("the update stopped: {e}"))))
+}
+
 /// Apply the project's review mode to the config in `root`; `None` when the
 /// project does not manage the file.
 pub(crate) fn apply(root: &Path, cfg: Option<&GitConfig>) -> Option<Outcome> {
@@ -128,6 +138,18 @@ pub(crate) fn apply(root: &Path, cfg: Option<&GitConfig>) -> Option<Outcome> {
             Err(why) => return Some(Outcome::Skipped(format!("{name}: {why}"))),
         },
     };
+    // The file changed while it was edited (an editor saved it): keep that
+    // version; the next pull applies the mode to it.
+    let now = match std::fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Some(Outcome::Skipped(format!("{name} cannot be read: {e}"))),
+    };
+    if now != current {
+        return Some(Outcome::Skipped(format!(
+            "{name} changed while it was edited; run the pull again"
+        )));
+    }
     if let Err(e) = write_atomically(&path, &next) {
         return Some(Outcome::Skipped(format!("{name} cannot be written: {e}")));
     }
@@ -256,6 +278,10 @@ fn find_key(
 /// when the value changes.
 fn trailing_comment(rest: &str) -> &str {
     let start = rest.len() - rest.trim_start().len();
+    // No value on the line (a block list follows): all of it is comment.
+    if rest[start..].starts_with('#') {
+        return rest;
+    }
     let value = rest[start..].split(" #").next().unwrap_or("").trim_end();
     let tail = &rest[start + value.len()..];
     if tail.contains('#') {
@@ -273,6 +299,12 @@ pub(crate) fn edit(
     enabled: bool,
     labels: Option<&str>,
 ) -> Result<Option<String>, String> {
+    if text.len() > MAX_CONFIG_BYTES {
+        return Err("the file is larger than a review bot config should be".into());
+    }
+    if uses_alias(text) {
+        return Err("the file uses YAML aliases".into());
+    }
     let original = parse_mapping(text).map_err(|e| format!("not edited: {e}"))?;
     let result = edit_lines(text, enabled, labels)?;
     verify_parsed(
@@ -307,6 +339,15 @@ fn edit_lines(text: &str, enabled: bool, labels: Option<&str>) -> Result<Option<
     if !markers.is_empty() && !leading_only {
         return Err("several YAML documents or a document end marker".into());
     }
+    // Keep the file's line ending; mixed endings are not edited.
+    let eol = if text.contains("\r\n") {
+        if text.replace("\r\n", "").contains('\n') {
+            return Err("mixed line endings".into());
+        }
+        "\r\n"
+    } else {
+        "\n"
+    };
     let trailing_newline = text.ends_with('\n') || text.is_empty();
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
@@ -327,7 +368,7 @@ fn edit_lines(text: &str, enabled: bool, labels: Option<&str>) -> Result<Option<
             out.push(String::new());
         }
         out.extend(add);
-        return Ok(Some(join(out, true)));
+        return Ok(Some(join(out, true, eol)));
     };
     if !opens_block(key_rest(lines[r], "reviews").unwrap_or("")) {
         return Err("`reviews` is not a block mapping".into());
@@ -350,7 +391,7 @@ fn edit_lines(text: &str, enabled: bool, labels: Option<&str>) -> Result<Option<
         for (k, line) in add.into_iter().enumerate() {
             out.insert(r + 1 + k, line);
         }
-        return Ok(Some(join(out, trailing_newline)));
+        return Ok(Some(join(out, trailing_newline, eol)));
     };
     if !opens_block(key_rest(lines[a], "auto_review").unwrap_or("")) {
         return Err("`reviews.auto_review` is not a block mapping".into());
@@ -459,7 +500,34 @@ fn edit_lines(text: &str, enabled: bool, labels: Option<&str>) -> Result<Option<
     for (from, to, repl) in edits {
         out.splice(from..to, repl);
     }
-    Ok(Some(join(out, trailing_newline)))
+    Ok(Some(join(out, trailing_newline, eol)))
+}
+
+/// Larger files are not edited (a review bot config is a few KiB).
+const MAX_CONFIG_BYTES: usize = 256 * 1024;
+
+/// Whether `text` uses a YAML alias (`*name`) outside quotes and comments.
+/// Aliases are refused before parsing: the parser copies an anchored node
+/// for every alias, so nested aliases could grow without bound.
+fn uses_alias(text: &str) -> bool {
+    text.lines().any(|line| {
+        let Some(chars) = scan(line) else {
+            // An unclosed quote on one line (a multi-line scalar): judge
+            // the line by its raw text.
+            return line.contains('*');
+        };
+        let mut prev = ' ';
+        for (c, outside) in chars {
+            if outside && c == '#' && prev == ' ' {
+                return false;
+            }
+            if outside && c == '*' && matches!(prev, ' ' | '[' | ',' | '{' | ':' | '-') {
+                return true;
+            }
+            prev = c;
+        }
+        false
+    })
 }
 
 /// The characters of `value`, each marked whether it lies outside quotes.
@@ -659,10 +727,10 @@ fn without_managed(doc: &Yaml, base: Option<&Yaml>) -> Yaml {
     doc
 }
 
-fn join(lines: Vec<String>, trailing_newline: bool) -> String {
-    let mut s = lines.join("\n");
+fn join(lines: Vec<String>, trailing_newline: bool, eol: &str) -> String {
+    let mut s = lines.join(eol);
     if trailing_newline {
-        s.push('\n');
+        s.push_str(eol);
     }
     s
 }
@@ -947,6 +1015,63 @@ chat:
         write_atomically(&path, "new\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+            write_atomically(&path, "newer\n").unwrap();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o640);
+        }
+    }
+
+    #[test]
+    fn test_round_five_shapes() {
+        // A comment on a value-less labels key stays.
+        let text = "reviews:\n  auto_review:\n    enabled: true\n    labels: # repository policy\n      - old\n";
+        assert_eq!(
+            release(text).unwrap().unwrap(),
+            "reviews:\n  auto_review:\n    enabled: true\n    labels: [\"review\"] # repository policy\n"
+        );
+        assert_eq!(
+            off(text).unwrap().unwrap(),
+            "reviews:\n  auto_review:\n    enabled: false\n    # repository policy\n"
+        );
+        // CRLF stays CRLF; mixed endings are not edited.
+        let crlf = "language: en\r\nreviews:\r\n  auto_review:\r\n    enabled: false\r\n";
+        assert_eq!(
+            release(crlf).unwrap().unwrap(),
+            "language: en\r\nreviews:\r\n  auto_review:\r\n    enabled: true\r\n    labels: [\"review\"]\r\n"
+        );
+        assert!(release("a: 1\r\nb: 2\n").is_err());
+        // Aliases are refused before parsing; a star in quotes or comments is fine.
+        let bomb = "a: &a [x, x]\nb: &b [*a, *a]\nc: [*b, *b]\n";
+        assert!(release(bomb).is_err());
+        assert!(release("path_filters: [\"!dist/**\"] # all *.js\n")
+            .unwrap()
+            .is_some());
+        assert!(release(&"a: 1\n".repeat(60_000)).is_err());
+    }
+
+    #[test]
+    fn test_concurrent_change_is_kept() {
+        // apply re-reads the file before replacing it; simulated by checking
+        // that an unchanged snapshot still writes (the race itself cannot be
+        // staged without hooks).
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".coderabbit.yaml"), "language: en\n").unwrap();
+        let c = GitConfig {
+            pr_review: Some(PrReview {
+                provider: "coderabbit".into(),
+                mode: "off".into(),
+                manage_config: Some(true),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            apply(dir.path(), Some(&c)),
+            Some(Outcome::Changed(".coderabbit.yaml".into()))
+        );
     }
 
     #[test]

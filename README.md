@@ -424,7 +424,7 @@ some parts; without it, every part is pulled.
 |-------|----------------|
 | `skills` | Skill files under the agentic root, OpenCode slash commands, Claude Code's `.claude/skills/` copies, and the removal of skills no longer exported |
 | `directives` | `<agentic_root>/directives.md` |
-| `agents` | Agent files, actors, runtime configs (`opencode.json`, `.mcp.json`), the Claude Code projection, the shadow guard, plugins, the git identity and GitHub account, and the cleanup of the unused projection |
+| `agents` | Agent files, actors, runtime configs (`opencode.json`, `.mcp.json`), the Claude Code projection, the shadow guard, plugins, the git identity and GitHub account, the managed review bot config (`.coderabbit.yaml`), and the cleanup of the unused projection |
 | `tasks` | The `<agentic_root>/TASKS.md` snapshot (cleared when no task is open, only if Nexus wrote it) |
 | `workspace` | devbox workspace files and machine-local scripts |
 
@@ -583,7 +583,8 @@ the same layout).
 
 When the project's PR review settings name CodeRabbit and manage its config
 (`git.pr-review.provider coderabbit`, `git.pr-review.manage-config true`),
-`nexus pull` and `nexus init` keep `reviews.auto_review` of the repository's
+`nexus pull` (unscoped, or `--scope agents`) and `nexus init` keep
+`reviews.auto_review` of the repository's
 `.coderabbit.yaml` (else `.coderabbit.yml`) in step with
 `git.pr-review.mode`:
 

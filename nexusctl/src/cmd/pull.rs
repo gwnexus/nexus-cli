@@ -2315,7 +2315,7 @@ pub async fn run_with_root_hook(
         if let Ok(detail) = client.get_project(&project_id).await {
             // The review bot config, when the project manages it.
             if let Some(outcome) =
-                super::coderabbit::apply(&workspace, detail.project.git_config.as_ref())
+                super::coderabbit::apply_async(&workspace, detail.project.git_config.as_ref()).await
             {
                 super::coderabbit::print(&outcome);
             }
