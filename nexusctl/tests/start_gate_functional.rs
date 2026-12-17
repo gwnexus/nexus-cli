@@ -97,6 +97,20 @@ fn unreadable_setup_steps_are_refused() {
     );
 }
 
+/// A bound payer that can no longer pay: run and actors run are refused
+/// with the specific reason, the pull warns.
+#[test]
+fn unusable_gateway_source_is_refused() {
+    const WHY: &str = "the key that pays for this project on the Nexus Gateway can no longer pay";
+    let (api, ws) = setup(&gateway(true, Some("gateway_source_unusable")));
+    ws.nexus(&api, &["pull", "--trust"])
+        .assert_ok()
+        .assert_contains("nexus run is blocked for this project")
+        .assert_contains(WHY);
+    assert_refused(&run(&ws, &api, &[]), WHY);
+    assert_refused(&ws.nexus(&api, &["actors", "run", "dev"]), WHY);
+}
+
 /// A Nexus that does not report a start gate never allows a gateway start,
 /// and clears what an earlier answer recorded.
 #[test]

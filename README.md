@@ -735,10 +735,12 @@ before an agent starts on it, and Nexus decides that per start. `nexus run`
 and `nexus actors run` ask Nexus first (the agent-files export); only a
 current answer that carries the start gate can allow a start on the gateway
 path. While Nexus reports the start as blocked (the gateway key binding is
-still open, or the setup steps cannot be read), `nexus pull` writes the files
-and warns, and both commands stop with a non-zero exit, the reason and the
-backend's own message and hint. Finish the binding in the project setup
-guide (Retry binding) or choose another execution path in the project
+still open, the setup steps cannot be read, or the bound key can no longer
+pay because it was revoked, disabled or not verified), `nexus pull` writes
+the files and warns, and both commands stop with a non-zero exit, the reason
+and the backend's own message and hint. Finish the binding in the project
+setup guide (Retry binding), or for a key that can no longer pay verify it
+again or bind another key, or choose another execution path in the project
 settings; the next start with Nexus reachable goes through. There is no
 override.
 
