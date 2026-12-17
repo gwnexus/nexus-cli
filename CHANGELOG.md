@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.55.0-rc.2] - 2026-12-17
+
 ### Added
 - **Dispatch epics in `nexus dispatch status` and the dispatches pane.** On hubs with the work hierarchy, a child Dispatch whose epic is listed too is shown directly below it (`└`), any other child carries its epic's title as a chip, and an epic row shows `epic <done>/<total>` over its children from the hub's rollup, else from the listed children. An incoming epic never counts as waiting on us. `--only epics` and `--only no-epic` narrow the rows; the counters still cover all Dispatches. `--json` rows add `kind`, `parent_id`, `parent_title`, `release_line`, `progress` and `grouped` when the hub sends them.
 - **Runner notices name the epic.** With `nexus dispatch runner titles on`, a notice for a Dispatch in an epic ends with the epic's title, fenced as data like the Dispatch title. Without titles nothing changes.
