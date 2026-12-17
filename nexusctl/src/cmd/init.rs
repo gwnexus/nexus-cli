@@ -695,6 +695,16 @@ pub async fn run(
                     style("OK").bold().green()
                 );
 
+                // The review bot config, when the project manages it.
+                if let Some(outcome) = super::coderabbit::apply(
+                    &target,
+                    project_detail
+                        .as_ref()
+                        .and_then(|d| d.project.git_config.as_ref()),
+                ) {
+                    super::coderabbit::print(&outcome);
+                }
+
                 // Auto-apply git identity if configured
                 if let Some(ref git_cfg) = project_detail
                     .as_ref()
