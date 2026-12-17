@@ -211,6 +211,28 @@ fn dry_run_on_cached_gate_reports_export_failures() {
     }
 }
 
+/// A config that cannot be read stops the trust check before anything
+/// else; the error still ends with one object.
+#[test]
+fn unreadable_config_still_prints_one_object() {
+    let (api, ws) = setup(&gate(false, "direct_provider", None));
+    ws.write(".nexus/config.toml", "not = [valid toml\n");
+    for args in [
+        &["status", "--json"][..],
+        &["preflight", "--json", "--no-live"][..],
+        &["run", "--dry-run", "--json"][..],
+    ] {
+        let out = ws.nexus_env(
+            &api,
+            args,
+            &[("NEXUS_PRIVATE_TOKEN", "test-token"), ("NEXUS_API_URL", "")],
+        );
+        assert_ne!(out.code, Some(0), "{}", out.stderr);
+        let v = object(&out);
+        assert!(v["error"].is_string(), "{args:?}: {v}");
+    }
+}
+
 /// A token the export refuses is "not logged in" in preflight too.
 #[test]
 fn preflight_export_401_exits_20() {
