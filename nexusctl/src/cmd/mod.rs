@@ -221,6 +221,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
                     compact,
                     json,
                     no_listen,
+                    ref only,
                 } => {
                     let json = *json
                         || matches!(
@@ -237,6 +238,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
                             compact: *compact,
                             json,
                             listen: !*no_listen,
+                            only: only.as_deref().and_then(dispatch_status::RowFilter::parse),
                         },
                     )
                     .await?

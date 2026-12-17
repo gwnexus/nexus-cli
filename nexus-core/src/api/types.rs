@@ -1358,6 +1358,26 @@ pub struct DispatchSummary {
     /// Moves with every new message; the "last activity" of a Dispatch.
     #[serde(default)]
     pub updated_at: Option<String>,
+    /// `item` or `epic` (work hierarchy); absent from older hubs, which
+    /// know items only. Named apart from `kind`, which holds the type.
+    #[serde(rename = "kind", default)]
+    pub item_kind: Option<String>,
+    /// The epic this Dispatch belongs to (one level).
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    /// The epic's title, set on rows that have an epic.
+    #[serde(default)]
+    pub parent_title: Option<String>,
+    /// Release line of an epic (`X.Y.Z`).
+    #[serde(default)]
+    pub release_line: Option<String>,
+}
+
+impl DispatchSummary {
+    /// Whether the row is an epic, which groups items of the requester.
+    pub fn is_epic(&self) -> bool {
+        self.item_kind.as_deref() == Some("epic")
+    }
 }
 
 /// Response from `dispatch_inbox` / `dispatch_outbox`.
@@ -1384,13 +1404,39 @@ pub struct DispatchMessageRef {
     pub created_at: Option<String>,
 }
 
-/// Response from `dispatch_get`, reduced to the Dispatch and its message
-/// authors.
+/// The epic of a Dispatch as `dispatch_get` returns it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DispatchParent {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub release_line: Option<String>,
+}
+
+/// Progress of an epic over its children (`dispatch_get`); `terminal`
+/// counts resolved, closed and cancelled children.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct DispatchRollup {
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub terminal: usize,
+}
+
+/// Response from `dispatch_get`, reduced to the Dispatch, its message
+/// authors and, on hubs with the work hierarchy, its epic and rollup.
 #[derive(Debug, Clone, Deserialize)]
 pub struct DispatchGetResponse {
     pub dispatch: DispatchSummary,
     #[serde(default)]
     pub messages: Vec<DispatchMessageRef>,
+    #[serde(default)]
+    pub parent: Option<DispatchParent>,
+    #[serde(default)]
+    pub rollup: Option<DispatchRollup>,
 }
 
 /// One entry of the Dispatch event feed (`dispatch_events`): metadata only,
@@ -1419,6 +1465,11 @@ pub struct DispatchEvent {
     /// Bound projects the event concerns (runner feed without `project_id`).
     #[serde(default)]
     pub bound_project_ids: Vec<String>,
+    /// `parent_changed`: the epic before and after the move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_to: Option<String>,
 }
 
 /// Response from `dispatch_events`.
