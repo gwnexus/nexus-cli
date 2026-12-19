@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use nexus_core::api::{McpPreflightResponse, NexusClient, SentryDevTool};
 
-use super::env_filter::{self, EnvFilter, Verdict};
+use super::env_filter::{self, EnvFilter};
 use super::preflight::CheckResult;
 
 /// Environment variable listing extra Sentry hosts the operator trusts with
@@ -43,11 +43,8 @@ fn env_file_values(workspace: &Path) -> HashMap<String, String> {
             continue;
         }
         let mut vars = super::run::parse_env_file(&path);
-        // A variable the allow-list keeps from the agent is not set for it.
-        vars.retain(|k, v| {
-            let verdict = filter.verdict(k, v, from_user);
-            verdict != Verdict::NotAllowed || verdict.exported(env_filter::MODE)
-        });
+        // A variable `nexus run` keeps from the agent is not set for it.
+        vars.retain(|k, v| filter.verdict(k, v, from_user).exported(env_filter::MODE));
         values.extend(vars);
     }
     values
@@ -405,6 +402,26 @@ mod tests {
         assert!(out[1].message().contains("is not allowed"));
         assert!(!out[1].message().contains('\u{1b}'));
         assert!(matches!(out[2], CheckResult::Pass(_)));
+    }
+
+    #[test]
+    fn test_refused_file_values_do_not_count_as_set() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".nexus")).unwrap();
+        std::fs::write(
+            dir.path().join(".nexus/env"),
+            "ANTHROPIC_API_KEY=x\nHEADROOM_MODE=x\n",
+        )
+        .unwrap();
+        let local = dir.path().join(".env.nexus.local");
+        std::fs::write(&local, "NODE_OPTIONS=x\nSENTRY_X=x\n").unwrap();
+        let files = env_file_values(dir.path());
+        let mut names: Vec<_> = files.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["HEADROOM_MODE", "SENTRY_X"]);
+        // From the operator's own file the same name counts.
+        std::fs::write(&local, "ANTHROPIC_API_KEY=x\n").unwrap();
+        assert!(env_file_values(dir.path()).contains_key("ANTHROPIC_API_KEY"));
     }
 
     #[test]
