@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use nexus_core::api::{McpPreflightResponse, NexusClient, SentryDevTool};
 
+use super::env_filter::{self, EnvFilter, Verdict};
 use super::preflight::CheckResult;
 
 /// Environment variable listing extra Sentry hosts the operator trusts with
@@ -35,12 +36,19 @@ fn clean(text: &str, max: usize) -> String {
 /// Values of the env files `nexus run` exports, without git-tracked files.
 fn env_file_values(workspace: &Path) -> HashMap<String, String> {
     let mut values = HashMap::new();
-    for rel in [".nexus/env", ".env.nexus.local"] {
+    let filter = EnvFilter::load(workspace);
+    for (rel, from_user) in [(".nexus/env", false), (".env.nexus.local", true)] {
         let path = workspace.join(rel);
         if !path.is_file() || nexus_core::config::trust::is_git_tracked(&path) {
             continue;
         }
-        values.extend(super::run::parse_env_file(&path));
+        let mut vars = super::run::parse_env_file(&path);
+        // A variable the allow-list keeps from the agent is not set for it.
+        vars.retain(|k, v| {
+            let verdict = filter.verdict(k, v, from_user);
+            verdict != Verdict::NotAllowed || verdict.exported(env_filter::MODE)
+        });
+        values.extend(vars);
     }
     values
 }
@@ -78,7 +86,12 @@ pub(crate) fn evaluate(
             .filter(|s| s.token_env == c.env_var && !s.required_scopes.is_empty())
             .map(|s| format!("; token scopes: {}", s.required_scopes.join(", ")))
             .unwrap_or_default();
-        let msg = format!("{what} not set{scopes} -- add it to .env.nexus.local");
+        let allow = if env_filter::allowed_by_default(&c.env_var) {
+            ""
+        } else {
+            " and to [env] allow in .nexus/config.toml"
+        };
+        let msg = format!("{what} not set{scopes} -- add it to .env.nexus.local{allow}");
         out.push(if c.required {
             CheckResult::Fail(msg)
         } else {

@@ -27,6 +27,7 @@ use nexus_core::api::NexusClient;
 use nexus_core::auth::{mask_token, resolve_token};
 use nexus_core::config;
 
+use super::env_filter::{self, EnvFilter, Verdict};
 use super::git;
 use super::preflight::{cmd_version, print_check, CheckResult};
 
@@ -312,6 +313,9 @@ pub async fn run(
     let mut report = super::machine::Report::new("nexus.cli.run.v1");
     // Set once the tool is resolved; `null` in an object for an early error.
     report.extra.insert("tool".into(), serde_json::Value::Null);
+    report
+        .extra
+        .insert("env_filter".into(), serde_json::Value::Null);
     // Not logged in or not linked: exit 20 for a dry run in both output
     // modes (a real start keeps its own handling below).
     let project = config::resolve_project_id(None, Some(&workspace))
@@ -534,6 +538,8 @@ pub async fn run(
     // ── 4. Build final injection map (skip vars already set in shell) ────────
     let mut to_inject: Vec<(String, String, &'static str)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
+    let filter = EnvFilter::load(&workspace);
+    let mut not_allowed: Vec<&str> = Vec::new();
 
     let mut sorted_keys: Vec<String> = plugin_env.keys().cloned().collect();
     sorted_keys.sort();
@@ -549,15 +555,26 @@ pub async fn run(
             } else {
                 ".nexus/env"
             };
-            if let Some(reason) = refused_env_var(key, value, from_user) {
-                eprintln!(
+            let verdict = filter.verdict(key, value, from_user);
+            match verdict {
+                Verdict::Refused(reason) => eprintln!(
                     "  \x1b[33mwarning:\x1b[0m skipping env var '{}' from {}: {}",
                     key, source, reason
-                );
-                continue;
+                ),
+                Verdict::NotAllowed => not_allowed.push(key),
+                Verdict::Allowed => {}
             }
-            to_inject.push((key.clone(), value.clone(), source));
+            if verdict.exported(env_filter::MODE) {
+                to_inject.push((key.clone(), value.clone(), source));
+            }
         }
+    }
+    let env_report = filter.report(not_allowed);
+    report
+        .extra
+        .insert("env_filter".into(), env_report.json(env_filter::MODE));
+    if let Some(row) = env_report.check(env_filter::MODE) {
+        print_check("Env allow-list", &row);
     }
 
     // Workspace: flag, then the local `[run] workspace`, then the project
@@ -931,7 +948,7 @@ pub async fn run(
         );
     }
 
-    // ── 7. Inject env vars (filtered in step 4 by `refused_env_var`) ─────────
+    // ── 7. Inject env vars (filtered in step 4 by `EnvFilter`) ─────────
     for (key, value, _) in &to_inject {
         env::set_var(key, value);
     }

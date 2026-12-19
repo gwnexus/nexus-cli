@@ -213,6 +213,25 @@ certificate trust (for example `NODE_OPTIONS`, `PYTHONPATH`, `HTTPS_PROXY`,
 `SSL_CERT_FILE`, and every `LD_*`, `DYLD_*` and `GIT_*` variable). Such
 entries take effect only where the file is loaded into the shell (for
 example by the devbox init hook).
+
+**Allow-list.** What else may reach the agent is decided by an allow-list.
+Allowed by default: `HEADROOM_*`, `NEXUS_*`, `CLAUDE_CODE_*`,
+`SENTRY_ACCESS_TOKEN`, `HELICONE_API_KEY`, `HELICONE_SESSION_ID`, and, only
+from `.env.nexus.local`, `ANTHROPIC_*` and `*_BASE_URL`. Add the names your
+project needs in `.nexus/config.toml`, as exact names or `PREFIX_*`:
+
+```toml
+[env]
+allow = ["MY_TOKEN", "MYAPP_*"]
+```
+
+The list counts only while git does not track that file, and it never allows
+a variable from the refused group above. In this version a variable outside
+the allow-list is still exported, and `nexus run` prints one warning with the
+names (never values); the next minor release stops exporting it. A variable
+already set in the shell is not filtered. Older CLI versions drop the `[env]`
+section when they rewrite `.nexus/config.toml`, so upgrade first.
+
 `.env.nexus.local` therefore holds the **nexus layer only**: what the Nexus
 CLI and the agents need (`NEXUS_PRIVATE_TOKEN` or `NEXUS_TOKEN`,
 `NEXUS_API_URL`, `NEXUS_PROJECT_TOKEN` written by `nexus project link`, and
@@ -737,7 +756,11 @@ Nexus sent it in this run: `blocked`, `path`, `reason`, `decided_at`; `null`
 without an answer), `decision` (`start`, `refuse` or `unknown`), `checks`
 (each with `id`, `status` `pass`/`warn`/`fail` and `message`), `exit_code`,
 and `error` when the command ended early (an early error still prints one
-object). `run --dry-run` adds `tool`.
+object). `run --dry-run` adds `tool`. `run --dry-run` and `status` add
+`env_filter`: `mode` (`warn` or `enforce`), `not_allowed` (names of env-file
+variables outside the allow-list) and `not_allowed_unnamed` (how many more
+have an unusual name, which is not shown because it may be part of a value);
+`null` or absent when the command ended before the env files were read.
 
 The exit code is the same with and without `--json`; the first that applies:
 

@@ -580,6 +580,30 @@ pub struct ProjectConfig {
     /// Never written by `nexus pull`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<ProjectRunConfig>,
+
+    /// The operator's additions to the env allow-list of `nexus run`
+    /// (`[env] allow = ["NAME", "PREFIX_*"]`). Never written by `nexus pull`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<ProjectEnvConfig>,
+}
+
+/// `[env]` section of the project-local `.nexus/config.toml`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProjectEnvConfig {
+    /// Env-file variables `nexus run` may export besides the default ones:
+    /// exact names or `PREFIX_*`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+}
+
+/// The local `[env] allow` entries; empty when unset.
+pub fn load_env_allow(from: Option<&std::path::Path>) -> Vec<String> {
+    load_project_config(from)
+        .ok()
+        .flatten()
+        .and_then(|pc| pc.env)
+        .map(|e| e.allow)
+        .unwrap_or_default()
 }
 
 /// `[run]` section of the project-local `.nexus/config.toml`.

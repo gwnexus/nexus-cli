@@ -20,6 +20,7 @@ mod dispatch_status;
 pub(crate) mod display;
 mod doctor;
 mod env_cmd;
+mod env_filter;
 mod fork_base;
 pub(crate) mod gh_account;
 pub(crate) mod git;

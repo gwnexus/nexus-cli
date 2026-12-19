@@ -98,6 +98,7 @@ pub async fn link(api_url: &str, project_id: Option<&str>) -> anyhow::Result<()>
         plugins: None,
         config: None,
         run: None,
+        env: None,
     });
     // Relinking the same project keeps its cached start gate (link does not
     // fetch a new one); another project starts without one.

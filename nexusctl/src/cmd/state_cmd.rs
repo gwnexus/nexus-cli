@@ -12,6 +12,7 @@ use nexus_core::auth::resolve_token;
 use nexus_core::config;
 use nexus_core::hash::sha256_hex;
 
+use super::env_filter::{self, EnvFilter};
 use super::machine::{
     exit_code, exit_error, Decision, JsonOut, Report, EXIT_NOT_LINKED, EXIT_UNEXPECTED,
     EXIT_UNREACHABLE,
@@ -149,6 +150,13 @@ pub async fn status(api_url: &str, api_url_source: &str, json: bool) -> anyhow::
             CheckResult::Pass("no pending changes".into())
         },
     );
+    let env_report = EnvFilter::load(&workspace).inspect(&workspace, &state.export.plugin_env);
+    report
+        .extra
+        .insert("env_filter".into(), env_report.json(env_filter::MODE));
+    if let Some(row) = env_report.check(env_filter::MODE) {
+        report.check("env-allow-list", &row);
+    }
     report.exit_code = exit_code(
         false,
         false,
