@@ -539,6 +539,12 @@ pub enum Command {
     /// exits, prints a session summary with duration and git activity.
     /// Shell vars already set are never overwritten.
     ///
+    /// Env-file vars outside the allow-list (HEADROOM_*, NEXUS_*,
+    /// ANTHROPIC_*, CLAUDE_CODE_*, *_BASE_URL and a few plugin names) get one
+    /// warning with their names; the next minor release stops exporting them.
+    /// Add names with [env] allow = ["NAME", "PREFIX_*"] in
+    /// .nexus/config.toml.
+    ///
     /// A start refused by the start gate exits 10. --dry-run --json asks
     /// Nexus, decides the start gate and resolves the workspace, starts
     /// nothing, and prints a nexus.cli.run.v1 object (with the tool that

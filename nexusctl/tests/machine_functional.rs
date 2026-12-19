@@ -310,3 +310,46 @@ fn preflight_json_is_one_object() {
     // Text such as the section titles goes to stderr only.
     assert!(out.stderr.contains("Preflight"), "{}", out.stderr);
 }
+
+#[test]
+fn env_files_outside_the_allow_list_are_reported_by_name() {
+    let (api, ws) = setup(&gate(false, "direct_provider", None));
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    let config = ws.read(".nexus/config.toml");
+    ws.write(
+        ".nexus/config.toml",
+        &format!("{config}\n[env]\nallow = [\"MYAPP_*\", \"NODE_OPTIONS\"]\n"),
+    );
+    ws.write(
+        ".env.nexus.local",
+        "FOO_SECRET=value-one\nMYAPP_KEY=value-two\nHEADROOM_DEBUG=1\nNODE_OPTIONS=value-three\n",
+    );
+    for args in [&["run", "--dry-run", "--json"][..], &["status", "--json"]] {
+        let out = ws.nexus(&api, args);
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+        let v = object(&out);
+        assert_eq!(v["env_filter"]["mode"], "warn");
+        assert_eq!(v["env_filter"]["not_allowed"], json!(["FOO_SECRET"]));
+        let row = v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "env-allow-list")
+            .unwrap();
+        assert_eq!(row["status"], "warn");
+        assert!(row["message"].as_str().unwrap().contains("FOO_SECRET"));
+        for value in ["value-one", "value-two", "value-three"] {
+            assert!(!out.all().contains(value), "{}", out.all());
+        }
+    }
+    // The section survives a pull.
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    assert!(ws.read(".nexus/config.toml").contains("MYAPP_*"));
+    // A config file the repository ships does not widen the list.
+    ws.git(&["add", "-f", ".nexus/config.toml"]);
+    let v = object(&ws.nexus(&api, &["status", "--json"]));
+    assert_eq!(
+        v["env_filter"]["not_allowed"],
+        json!(["FOO_SECRET", "MYAPP_KEY"])
+    );
+}

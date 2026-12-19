@@ -323,6 +323,7 @@ fn test_project_config_toml_roundtrip_with_local_overrides() {
             no_color: Some(true),
         }),
         run: None,
+        env: None,
     };
 
     let serialized = toml::to_string_pretty(&project_config).unwrap();
@@ -381,6 +382,7 @@ fn test_load_effective_prefers_local_api_url_over_global() {
             no_color: None,
         }),
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &project_config).unwrap();
 
@@ -413,6 +415,7 @@ fn test_load_effective_partial_override_only_affects_set_keys() {
             no_color: None,
         }),
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &project_config).unwrap();
 

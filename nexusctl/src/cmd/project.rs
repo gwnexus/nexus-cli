@@ -537,6 +537,7 @@ fn ensure_workspace_linked(id: &str, name: &str, slug: &str) -> anyhow::Result<(
         plugins: None,
         config: None,
         run: None,
+        env: None,
     });
     project_config.project = Some(ProjectInfo {
         id: id.to_string(),

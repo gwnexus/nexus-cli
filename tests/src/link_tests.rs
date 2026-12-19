@@ -42,6 +42,7 @@ fn test_save_and_load_project_config() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
 
     // Save
@@ -86,6 +87,7 @@ fn test_save_project_config_creates_nexus_dir() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
 
     save_project_config(Some(&dir), &config).unwrap();
@@ -133,6 +135,7 @@ fn test_remove_project_section() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config).unwrap();
 
@@ -165,6 +168,7 @@ fn test_remove_project_section_returns_false_when_no_project() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config).unwrap();
 
@@ -216,6 +220,7 @@ fn test_resolve_project_id_from_config() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config).unwrap();
 
@@ -246,6 +251,7 @@ fn test_resolve_project_id_with_flag_override() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config).unwrap();
 
@@ -298,6 +304,7 @@ fn test_resolve_project_id_skips_empty_cli_flag() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config).unwrap();
 
@@ -328,6 +335,7 @@ fn test_resolve_project_id_skips_empty_config_id() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config).unwrap();
 
@@ -361,6 +369,7 @@ fn test_project_config_toml_content() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config).unwrap();
 
@@ -399,6 +408,7 @@ fn test_save_overwrites_existing_config() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config1).unwrap();
 
@@ -417,6 +427,7 @@ fn test_save_overwrites_existing_config() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config2).unwrap();
 
@@ -455,6 +466,7 @@ fn test_agent_owner_roundtrip() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config).unwrap();
     assert_eq!(load_agent_owner(Some(&dir)), None);
@@ -492,6 +504,7 @@ fn test_run_target_roundtrip() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config).unwrap();
     assert_eq!(load_run_target(Some(&dir)), None);
@@ -536,6 +549,7 @@ fn test_start_gate_cached_only_for_the_linked_project() {
         plugins: None,
         config: None,
         run: None,
+        env: None,
     };
     save_project_config(Some(&dir), &config).unwrap();
     let blocked = StartGate {
