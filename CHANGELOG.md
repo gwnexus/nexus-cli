@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.55.0-rc.3] - 2026-12-19
+
 ### Added
 - **Allow-list for env-file variables (warning only in this version).** `nexus run` names the variables from `.nexus/env` and `.env.nexus.local` that are outside the allow-list in one warning, without values; they are still exported. The next minor release stops exporting them. Allowed by default: `HEADROOM_*`, `NEXUS_*`, `CLAUDE_CODE_*`, `SENTRY_ACCESS_TOKEN`, `HELICONE_API_KEY`, `HELICONE_SESSION_ID`, and from `.env.nexus.local` only `ANTHROPIC_*` and `*_BASE_URL`. Add names with `[env] allow = ["NAME", "PREFIX_*"]` in an untracked `.nexus/config.toml`. Variables that were refused before stay refused, listed or not.
 - **`env_filter` in the JSON output.** `nexus run --dry-run --json` and `nexus status --json` list the same names under `env_filter.not_allowed`, with the `mode`.
