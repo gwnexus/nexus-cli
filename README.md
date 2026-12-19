@@ -233,9 +233,9 @@ A variable that has no home yet may sit at the end of `.env.nexus.local`
 with one comment line giving the date and purpose, until it moves to its
 layer. Keep env files that hold secrets at mode `600`.
 
-This repository's own `.env.nexus.local` holds only `NEXUS_API_URL` and
-`NEXUS_PRIVATE_TOKEN` (and `NEXUS_PROJECT_TOKEN` once linked); the CLI needs
-no other environment file.
+This repository's own `.env.nexus.local` holds only `NEXUS_API_URL` (and
+`NEXUS_PROJECT_TOKEN` once linked). The access token comes from `nexus login`,
+not from an env file; the CLI needs no other environment file.
 
 ### Workspace Files: Status, Diff, Push, Reset, Stash
 
