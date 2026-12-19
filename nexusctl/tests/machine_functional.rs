@@ -352,4 +352,19 @@ fn env_files_outside_the_allow_list_are_reported_by_name() {
         v["env_filter"]["not_allowed"],
         json!(["FOO_SECRET", "MYAPP_KEY"])
     );
+    // Nor does an untracked link to a file the repository ships.
+    #[cfg(unix)]
+    {
+        ws.write("shipped.toml", &ws.read(".nexus/config.toml"));
+        ws.git(&["add", "-f", "shipped.toml"]);
+        ws.git(&["rm", "-q", "-f", "--cached", ".nexus/config.toml"]);
+        let link = ws.path(".nexus/config.toml");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("../shipped.toml", &link).unwrap();
+        let v = object(&ws.nexus(&api, &["status", "--json"]));
+        assert_eq!(
+            v["env_filter"]["not_allowed"],
+            json!(["FOO_SECRET", "MYAPP_KEY"])
+        );
+    }
 }

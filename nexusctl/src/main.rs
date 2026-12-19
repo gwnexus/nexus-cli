@@ -540,8 +540,9 @@ pub enum Command {
     /// Shell vars already set are never overwritten.
     ///
     /// Env-file vars outside the allow-list (HEADROOM_*, NEXUS_*,
-    /// ANTHROPIC_*, CLAUDE_CODE_*, *_BASE_URL and a few plugin names) get one
-    /// warning with their names; the next minor release stops exporting them.
+    /// CLAUDE_CODE_*, a few plugin names and, only from .env.nexus.local,
+    /// ANTHROPIC_* and *_BASE_URL) get one warning with their names; the
+    /// next minor release stops exporting them.
     /// Add names with [env] allow = ["NAME", "PREFIX_*"] in
     /// .nexus/config.toml.
     ///

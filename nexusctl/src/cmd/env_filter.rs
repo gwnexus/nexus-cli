@@ -113,7 +113,7 @@ impl EnvFilter {
             return Self::default();
         }
         let tracked = config::project_config_path(Some(workspace))
-            .map(|p| trust::is_git_tracked(&p))
+            .map(|p| link_or_target_tracked(&p))
             .unwrap_or(true);
         if tracked {
             return Self {
@@ -177,6 +177,13 @@ impl EnvFilter {
             .map(|(k, _)| k.as_str());
         self.report(dropped)
     }
+}
+
+/// Whether git tracks `path` or the file it links to: an untracked link must
+/// not bring in a file the repository ships. Unresolvable counts as tracked.
+fn link_or_target_tracked(path: &Path) -> bool {
+    trust::is_git_tracked(path)
+        || std::fs::canonicalize(path).map_or(true, |real| trust::is_git_tracked(&real))
 }
 
 fn read_untracked(path: &Path) -> HashMap<String, String> {
