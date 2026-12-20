@@ -169,3 +169,52 @@ fn no_cache_is_refused_offline() {
     assert_started(&run(&ws, &api, &[]));
     assert_started(&run(&ws, &api, &["--no-db"]));
 }
+
+/// A Claude Code project never starts with an API key, wherever it comes
+/// from and whatever is skipped; without one it starts.
+#[cfg(unix)]
+#[test]
+fn api_key_from_the_env_file_stops_a_claude_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let backend = Backend {
+        owner: "claude-cli",
+        ..with_gate(
+            json!({"blocked": false, "path": "claude_subscription", "reason": null,
+                         "decided_at": "2026-12-08T10:00:00Z"}),
+        )
+    };
+    let (api, ws) = setup(&backend);
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    let bin = ws.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(
+        &claude,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi\n: > \"$HOME/started\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let started = ws.home.join("started");
+    let start = |flag: &str| {
+        let _ = std::fs::remove_file(&started);
+        ws.nexus_env(
+            &api,
+            &["run", "--tool", "claude", flag],
+            &[("NEXUS_PRIVATE_TOKEN", "test-token"), ("PATH", &path)],
+        )
+    };
+    for flag in ["--skip-checks", "--force"] {
+        for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
+            ws.write(".env.nexus.local", &format!("{name}=value-one\n"));
+            let out = start(flag);
+            assert!(!out.ok && !started.exists(), "{flag}: {}", out.all());
+            out.assert_contains("billing check failed")
+                .assert_contains(name);
+            assert!(!out.all().contains("value-one"), "value printed");
+        }
+        ws.write(".env.nexus.local", "HEADROOM_DEBUG=1\n");
+        let out = start(flag);
+        assert!(started.exists(), "{flag}: {}", out.all());
+    }
+}

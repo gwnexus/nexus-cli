@@ -601,7 +601,9 @@ pub enum Command {
 
         /// Skip pre-launch checks.
         ///
-        /// The Claude Code check still runs; see --skip-claude-check.
+        /// The Claude Code check still runs; see --skip-claude-check. So does
+        /// the billing check: a Claude Code project does not start with
+        /// ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN set.
         #[arg(long)]
         skip_checks: bool,
 

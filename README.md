@@ -895,6 +895,12 @@ opened. Found only outside `PATH`, it warns and puts that directory on
 one line with the version. The check also runs with `--skip-checks`; only
 `--skip-claude-check` turns it off (CI or headless use).
 
+**Billing check.** Claude Code prefers `ANTHROPIC_API_KEY` and
+`ANTHROPIC_AUTH_TOKEN` over the subscription login and then uses metered
+billing. `nexus run` does not start a Claude Code project when one of them is
+set in the shell or would come from `.env.nexus.local`, also with `--force`
+and `--skip-checks`; it exits non-zero. Remove the variable to start.
+
 **Plugin programs.** Some agent plugins the project enables need a program
 on the machine, e.g. an LSP plugin its language server. The backend lists
 them (`claude_plugin_requirements`); `nexus pull`, the `nexus run` preflight
