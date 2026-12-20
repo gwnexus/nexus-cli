@@ -874,6 +874,7 @@ fn create_nexus_dir(
                         .as_ref()
                         .filter(|p| p.id == id)
                         .and_then(|p| p.start_gate.clone());
+                    let previous = existing.project.as_ref().map(|p| p.id.clone());
                     existing.project = Some(config::ProjectInfo {
                         id: id.to_string(),
                         name: project_name.to_string(),
@@ -883,6 +884,7 @@ fn create_nexus_dir(
                         start_gate: cached_gate,
                     });
                     config::save_project_config(Some(target), &existing)?;
+                    super::project::drop_stale_env_token(target, previous.as_deref(), id);
                 }
             }
         }

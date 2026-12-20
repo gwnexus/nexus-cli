@@ -443,3 +443,51 @@ fn pull_with_only_local_edits_advances_the_base() {
     ws.nexus(&api, &["pull", "--trust"]).assert_ok();
     assert!(ws.read(BASE).contains("rev-2"));
 }
+
+/// Linking the workspace to another project removes the old project's token
+/// from `.env.nexus.local`; a token the store does not know stays.
+#[test]
+fn relinking_drops_the_old_project_token() {
+    const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+    let old = format!("nxs_proj_{}", "a".repeat(24));
+    let manual = format!("nxs_proj_{}", "b".repeat(24));
+    let (api, ws) = setup(&Backend::default());
+    api.route(
+        "GET",
+        &format!("/api/mcp/projects/{OTHER}"),
+        200,
+        serde_json::json!({"project": {"id": OTHER, "name": "other", "slug": "other",
+            "status": "active", "created_at": "2026-01-01T00:00:00Z"}}),
+    );
+    std::fs::write(
+        ws.home.join(".config/nexus/project-tokens.toml"),
+        format!(
+            "[projects.{PROJECT_ID}]\ntoken = \"{old}\"\ntoken_id = \"t1\"\nruntime_id = \"rt\"\n"
+        ),
+    )
+    .unwrap();
+    let linked = ws.read(".nexus/config.toml");
+    for cmd in [
+        &["link", "--project-id", OTHER][..],
+        &["init", "--force", "--project-id", OTHER],
+    ] {
+        for (token, kept) in [(&old, false), (&manual, true)] {
+            ws.write(".nexus/config.toml", &linked);
+            ws.write(
+                ".env.nexus.local",
+                &format!("KEEP=1\nexport NEXUS_PROJECT_TOKEN=\"{token}\"\n"),
+            );
+            let out = ws.nexus(&api, cmd);
+            assert!(
+                ws.read(".nexus/config.toml").contains(OTHER),
+                "{}",
+                out.all()
+            );
+            let env = ws.read(".env.nexus.local");
+            assert!(env.contains("KEEP=1"), "{cmd:?}");
+            assert_eq!(env.contains(token.as_str()), kept, "{cmd:?}: {}", out.all());
+            out.assert_contains("nexus project link");
+            assert!(!out.all().contains(token.as_str()), "token printed");
+        }
+    }
+}

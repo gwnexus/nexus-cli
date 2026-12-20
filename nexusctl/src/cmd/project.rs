@@ -826,6 +826,72 @@ fn clear_env_token(workspace: &Path) -> anyhow::Result<()> {
     super::shadow::write_token_file(workspace, ENV_LOCAL_FILE, &updated, &[ENV_LOCAL_FILE])
 }
 
+/// What to do with the workspace token after the workspace was linked to
+/// `current`.
+#[derive(Debug, PartialEq, Eq)]
+enum RelinkedToken {
+    Keep,
+    /// The store knows it as another project's token.
+    Remove,
+    /// Not in the store (set by hand, or from an older rotation), and the
+    /// project changed: the operator has to decide.
+    Unknown,
+}
+
+fn relinked_token(
+    store: &ProjectTokenStore,
+    token: &str,
+    previous: Option<&str>,
+    current: &str,
+) -> RelinkedToken {
+    if store.get(current).is_some_and(|e| e.token == token) {
+        RelinkedToken::Keep
+    } else if store.projects.values().any(|e| e.token == token) {
+        RelinkedToken::Remove
+    } else if previous.is_some_and(|p| p != current) {
+        RelinkedToken::Unknown
+    } else {
+        RelinkedToken::Keep
+    }
+}
+
+/// After the workspace was linked to `current` (`previous`: the project
+/// before): remove another project's token from `.env.nexus.local`. `nexus
+/// run` exports it and it overrides the token store, so actors would run on
+/// the old project. Never fails the link; problems are printed.
+pub(crate) fn drop_stale_env_token(workspace: &Path, previous: Option<&str>, current: &str) {
+    let hint = style("nexus project link").bold();
+    let outcome = (|| {
+        let token = workspace_env_token(workspace)?.filter(|t| !t.is_empty());
+        let Some(token) = token else {
+            return Ok(RelinkedToken::Keep);
+        };
+        let outcome = relinked_token(&ProjectTokenStore::load()?, &token, previous, current);
+        if outcome == RelinkedToken::Remove {
+            clear_env_token(workspace)?;
+        }
+        anyhow::Ok(outcome)
+    })();
+    match outcome {
+        Ok(RelinkedToken::Keep) => {}
+        Ok(RelinkedToken::Remove) => println!(
+            "   {} Removed another project's {PROJECT_TOKEN_ENV} from {ENV_LOCAL_FILE}. Run {hint} \
+             for a token of this project; restart running sessions, they keep the old one.",
+            style("!").bold().yellow()
+        ),
+        Ok(RelinkedToken::Unknown) => println!(
+            "   {} {ENV_LOCAL_FILE} has a {PROJECT_TOKEN_ENV} that may belong to the previous \
+             project; it was kept. Run {hint} to replace it.",
+            style("!").bold().yellow()
+        ),
+        Err(e) => println!(
+            "   {} Could not check {PROJECT_TOKEN_ENV} in {ENV_LOCAL_FILE}: {e}. It may belong to \
+             the previous project; run {hint} to replace it.",
+            style("!").bold().yellow()
+        ),
+    }
+}
+
 /// The current `.env.nexus.local`, empty when it does not exist. Any other
 /// read error stops the write, so other entries in the file are not lost.
 fn read_env_local(path: &Path) -> anyhow::Result<String> {
@@ -905,6 +971,31 @@ mod tests {
         record_pending(&mut store, "p1", Vec::new());
         assert!(store.pending_revocations.is_empty());
         assert!(!serde_json::to_string(&store).unwrap().contains("pending"));
+    }
+
+    #[test]
+    fn test_relinked_token() {
+        let mut store = ProjectTokenStore::default();
+        for id in ["a", "b"] {
+            let entry = ProjectTokenEntry {
+                token: format!("t-{id}"),
+                token_id: id.into(),
+                token_prefix: None,
+                runtime_id: "rt".into(),
+                expires_at: None,
+                created_at: None,
+                previous_token_id: None,
+            };
+            store.set(id, entry);
+        }
+        let check = |token, previous| relinked_token(&store, token, previous, "b");
+        assert_eq!(check("t-b", Some("a")), RelinkedToken::Keep);
+        assert_eq!(check("t-a", Some("a")), RelinkedToken::Remove);
+        // Also without a known previous project (unlinked in between).
+        assert_eq!(check("t-a", None), RelinkedToken::Remove);
+        assert_eq!(check("manual", Some("a")), RelinkedToken::Unknown);
+        assert_eq!(check("manual", Some("b")), RelinkedToken::Keep);
+        assert_eq!(check("manual", None), RelinkedToken::Keep);
     }
 
     #[test]
