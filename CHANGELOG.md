@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **The billing check sees keys from `.env.nexus.local`.** It ran before the env files were applied, so a Claude Code project could start with `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` from that file on metered billing while the check passed. The check now also runs with `--skip-checks`, and a start it stops exits non-zero.
 - **Linking a workspace to another project drops the old project token.** `nexus link` and `nexus init --force --project-id` remove the previous project's `NEXUS_PROJECT_TOKEN` from `.env.nexus.local`; it overrode the token store, so actors started from `nexus run` kept using the old project. A token the CLI does not know is kept, with a warning. Run `nexus project link` for a token of the new project.
 
 ## [0.55.0-rc.3] - 2026-12-19

@@ -916,7 +916,15 @@ pub async fn run(
     }
 
     // ── 6. Pre-launch checks ─────────────────────────────────────────────────
-    if !skip_checks {
+    let billing_row = billing_auth_check(agent_owner.as_deref(), &to_inject);
+    if skip_checks {
+        // The one row of the panel that always counts: without it the session
+        // could silently run on metered billing.
+        if billing_row.is_fail() {
+            print_check("Billing Auth", &billing_row);
+            anyhow::bail!(BILLING_ABORT);
+        }
+    } else {
         let should_continue = run_prelaunch_checks(
             api_url,
             &workspace,
@@ -927,6 +935,7 @@ pub async fn run(
             countdown_secs,
             account,
             &gh_outcome,
+            billing_row,
             workspace_row,
             devbox_row,
             zellij_session
@@ -2154,23 +2163,44 @@ fn mcp_config_check(workspace: &Path, agent_owner: Option<&str>) -> CheckResult 
 /// subscription, with no warning or error in the common case. Nexus
 /// workspaces commonly carry `ANTHROPIC_API_KEY` in `.env.nexus.local` for
 /// unrelated reasons (BYOK provider keys, other tooling), and `nexus run`
-/// already injects those vars into the process environment before spawning
-/// the tool, so this is the default shape of such a workspace, not a
-/// contrived edge case.
+/// injects those vars into the process environment before spawning the
+/// tool, so this is the default shape of such a workspace, not a contrived
+/// edge case. The injection happens after this check: `to_inject` is what
+/// it will add.
 ///
 /// This is a billing-correctness bug, not a UX rough edge, and unlike the
 /// other pre-launch checks it is NOT bypassable via `--force` (enforced by
-/// the caller in `run_prelaunch_checks`). Scoped strictly to `claude-cli`
+/// the caller in `run_prelaunch_checks`) or `--skip-checks`. Scoped strictly to `claude-cli`
 /// projects; `direct_provider`/`nexus_gateway` projects rely on this
 /// variable being present and are unaffected (`agent_owner` is never
 /// `claude-cli` for them).
-fn billing_auth_check(agent_owner: Option<&str>) -> CheckResult {
-    let has_var = |name: &str| env::var(name).map(|v| !v.is_empty()).unwrap_or(false);
+fn billing_auth_check(
+    agent_owner: Option<&str>,
+    to_inject: &[(String, String, &'static str)],
+) -> CheckResult {
+    let has_var = |name: &str| tool_will_see(name, env::var_os(name).as_deref(), to_inject);
     billing_auth_check_with(
         agent_owner,
         has_var("ANTHROPIC_API_KEY"),
         has_var("ANTHROPIC_AUTH_TOKEN"),
     )
+}
+
+/// Why a start ends at a failed [`billing_auth_check`].
+const BILLING_ABORT: &str =
+    "not started: the billing check failed (--force and --skip-checks do not bypass it)";
+
+/// Whether the tool will have a non-empty `name`: from the shell, which
+/// wins, or from the env files.
+fn tool_will_see(
+    name: &str,
+    shell: Option<&std::ffi::OsStr>,
+    to_inject: &[(String, String, &'static str)],
+) -> bool {
+    match shell {
+        Some(v) => !v.is_empty(),
+        None => to_inject.iter().any(|(k, v, _)| k == name && !v.is_empty()),
+    }
 }
 
 /// Pure core of [`billing_auth_check`], parameterized on credential
@@ -2223,6 +2253,7 @@ async fn run_prelaunch_checks(
     countdown_secs: u64,
     account: Option<&str>,
     gh_outcome: &GhOutcome,
+    billing_row: CheckResult,
     workspace_row: CheckResult,
     devbox_row: Option<CheckResult>,
     zellij_socket_row: Option<CheckResult>,
@@ -2297,7 +2328,7 @@ async fn run_prelaunch_checks(
     checks.push(("MCP Config", mcp_config_check(workspace, agent_owner)));
 
     // Billing Auth: hard-stop, not bypassable via --force (see below).
-    checks.push(("Billing Auth", billing_auth_check(agent_owner)));
+    checks.push(("Billing Auth", billing_row));
 
     // Account: which named Claude account (if any) is active, so the
     // operator is not guessing which Keychain identity `claude` will use.
@@ -2429,12 +2460,7 @@ async fn run_prelaunch_checks(
         .iter()
         .any(|(label, c)| *label == "Billing Auth" && c.is_fail())
     {
-        println!(
-            "  {} Billing-auth check failed: this is not bypassable with --force.",
-            style("ABORT").bold().red()
-        );
-        println!();
-        return Ok(false);
+        anyhow::bail!(BILLING_ABORT);
     }
 
     let fail_count = checks.iter().filter(|(_, c)| c.is_fail()).count();
@@ -5469,6 +5495,20 @@ mod tests {
             }
             other => panic!("expected Fail, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_tool_will_see_env_file_values_unless_the_shell_sets_them() {
+        let files = [("K".to_string(), "v".to_string(), ".env.nexus.local")];
+        let empty = [("K".to_string(), String::new(), ".env.nexus.local")];
+        let sees =
+            |shell: Option<&str>, files| tool_will_see("K", shell.map(std::ffi::OsStr::new), files);
+        assert!(sees(None, &files));
+        assert!(sees(Some("x"), &[]));
+        // An empty shell value wins over the file, so nothing is injected.
+        assert!(!sees(Some(""), &files));
+        assert!(!sees(None, &empty));
+        assert!(!sees(None, &[]));
     }
 
     #[test]
