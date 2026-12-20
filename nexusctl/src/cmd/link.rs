@@ -100,6 +100,7 @@ pub async fn link(api_url: &str, project_id: Option<&str>) -> anyhow::Result<()>
         run: None,
         env: None,
     });
+    let previous = project_config.project.as_ref().map(|p| p.id.clone());
     // Relinking the same project keeps its cached start gate (link does not
     // fetch a new one); another project starts without one.
     let start_gate = project_config
@@ -129,6 +130,12 @@ pub async fn link(api_url: &str, project_id: Option<&str>) -> anyhow::Result<()>
         style("OK").bold().green(),
         style(&selected_project.name).bold(),
         selected_project.id
+    );
+
+    super::project::drop_stale_env_token(
+        &std::env::current_dir()?,
+        previous.as_deref(),
+        &selected_project.id,
     );
 
     // Code-free summary of the repository for the hub's improvement
