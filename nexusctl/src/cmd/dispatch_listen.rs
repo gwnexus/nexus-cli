@@ -358,9 +358,7 @@ fn concerned(e: &DispatchEvent, bound: &BTreeSet<String>) -> Vec<String> {
     .collect()
 }
 
-/// A candidate before the Dispatch is read: within one batch, the strongest
-/// trigger per project and Dispatch wins (a reply that also moves the
-/// status raises one notice, not two).
+/// An event that may raise a notice, before the Dispatch is read.
 #[derive(Debug, Clone)]
 pub(crate) struct Candidate {
     pub project_id: String,
@@ -368,30 +366,54 @@ pub(crate) struct Candidate {
     pub event: DispatchEvent,
 }
 
-pub(crate) fn candidates(events: &[DispatchEvent], active: &BTreeSet<String>) -> Vec<Candidate> {
-    let mut best: BTreeMap<(String, String), Candidate> = BTreeMap::new();
+/// The candidates of one batch, grouped by project and Dispatch, strongest
+/// trigger first and the latest first among equals. Each group raises at
+/// most one notice (a reply that also moves the status is one, not two):
+/// see [`group_notice`].
+pub(crate) fn candidates(
+    events: &[DispatchEvent],
+    active: &BTreeSet<String>,
+) -> Vec<Vec<Candidate>> {
+    let mut groups: BTreeMap<(String, String), Vec<Candidate>> = BTreeMap::new();
     for e in events {
         for p in concerned(e, active) {
             let Some(kind) = trigger(e, &p) else {
                 continue;
             };
-            let key = (p.clone(), e.dispatch_id.clone());
-            let replace = best.get(&key).is_none_or(|c| kind >= c.kind);
-            if replace {
-                best.insert(
-                    key,
-                    Candidate {
-                        project_id: p,
-                        kind,
-                        event: e.clone(),
-                    },
-                );
-            }
+            groups
+                .entry((p.clone(), e.dispatch_id.clone()))
+                .or_default()
+                .push(Candidate {
+                    project_id: p,
+                    kind,
+                    event: e.clone(),
+                });
         }
     }
-    let mut out: Vec<Candidate> = best.into_values().collect();
-    out.sort_by_key(|c| c.event.id);
+    let mut out: Vec<Vec<Candidate>> = groups.into_values().collect();
+    for g in &mut out {
+        g.sort_by_key(|c| std::cmp::Reverse((c.kind, c.event.id)));
+    }
+    out.sort_by_key(|g| g[0].event.id);
     out
+}
+
+/// The notice of one group: its strongest candidate that raises one. Who
+/// wrote an event is known only now, so the project's own reply must not
+/// hide the peer's message before it. On a finished Dispatch only the
+/// strongest counts: older messages need no answer.
+pub(crate) fn group_notice(
+    group: &[Candidate],
+    d: Option<&DispatchGetResponse>,
+    mode: &str,
+    name_of: &dyn Fn(&str) -> String,
+    with_title: bool,
+) -> Option<Notice> {
+    let finished = d.is_some_and(|d| matches!(d.dispatch.status.as_str(), "closed" | "cancelled"));
+    group
+        .iter()
+        .take(if finished { 1 } else { group.len() })
+        .find_map(|c| build_notice(c, d, mode, name_of, with_title))
 }
 
 pub(crate) fn notice_id(project_id: &str, event_id: i64) -> String {
@@ -763,6 +785,8 @@ pub(crate) fn session_targets<'a>(
         .collect()
 }
 
+pub(crate) type DesktopNotify = fn(&str) -> bool;
+
 /// Desktop notification, best effort.
 fn desktop_notify(text: &str) -> bool {
     let quoted = text.replace('\\', "\\\\").replace('"', "\\\"");
@@ -921,7 +945,7 @@ pub async fn listen(api_url: &str, opts: ListenOptions) -> anyhow::Result<()> {
         hub_dir: paths.hub_dir,
         home: dirs_home(),
         claude_inbox: probe_claude().inbox.is_ok(),
-        desktop: true,
+        desktop: Some(desktop_notify),
         embedded: false,
     };
     run_loop(opts, env).await
@@ -975,7 +999,11 @@ pub(crate) fn listen_blocker(project_id: &str, api_url: &str) -> Option<String> 
     }
 }
 
-/// How often an embedded listener checks whether it can take over.
+/// Start of the error that only a new registration ends.
+const TOKEN_REJECTED: &str = "the hub rejected the runner token";
+
+/// How often an embedded listener checks whether it can take over or start
+/// again.
 const EMBEDDED_RETRY: Duration = Duration::from_secs(30);
 
 /// Start the loop inside the status pane. The returned slot holds the
@@ -983,7 +1011,7 @@ const EMBEDDED_RETRY: Duration = Duration::from_secs(30);
 /// listening is not a failure. While another process listens, the pane
 /// retries, so one pane takes over when that process ends. After a stop
 /// for a rejected token it starts again once a new registration is in the
-/// runner file.
+/// runner file, after any other error on the next retry.
 pub(crate) fn spawn_embedded(api_url: &str) -> std::sync::Arc<std::sync::Mutex<Option<String>>> {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let out = slot.clone();
@@ -994,45 +1022,63 @@ pub(crate) fn spawn_embedded(api_url: &str) -> std::sync::Arc<std::sync::Mutex<O
             return;
         };
         let claude_inbox = probe_claude().inbox.is_ok();
-        loop {
-            let started_with = registration_key(&paths.runner_file);
-            let env = ListenEnv {
-                runner_file: paths.runner_file.clone(),
-                state_dir: paths.state_dir.clone(),
-                hub_dir: paths.hub_dir.clone(),
-                home: dirs_home(),
-                claude_inbox,
-                desktop: true,
-                embedded: true,
-            };
-            let opts = ListenOptions {
-                interval_secs: 30,
-                heartbeat_secs: 60,
-                once: false,
-            };
-            let msg = match run_loop(opts, env).await {
-                Ok(()) => return,
-                Err(e) => e.to_string(),
-            };
-            if msg.contains("already listening") {
-                *out.lock().unwrap() = None;
-                tokio::time::sleep(EMBEDDED_RETRY).await;
-                continue;
-            }
-            *out.lock().unwrap() = Some(msg);
-            // Retry only once the registration changed: the same file would
-            // fail the same way.
-            loop {
-                tokio::time::sleep(EMBEDDED_RETRY).await;
-                let now = registration_key(&paths.runner_file);
-                if now.is_some() && now != started_with {
-                    break;
-                }
-            }
-            *out.lock().unwrap() = None;
-        }
+        embedded_loop(
+            paths,
+            claude_inbox,
+            Some(desktop_notify),
+            EMBEDDED_RETRY,
+            &out,
+        )
+        .await;
     });
     slot
+}
+
+async fn embedded_loop(
+    paths: dispatch_runner::HubPaths,
+    claude_inbox: bool,
+    desktop: Option<DesktopNotify>,
+    retry: Duration,
+    out: &std::sync::Mutex<Option<String>>,
+) {
+    loop {
+        let started_with = registration_key(&paths.runner_file);
+        let env = ListenEnv {
+            runner_file: paths.runner_file.clone(),
+            state_dir: paths.state_dir.clone(),
+            hub_dir: paths.hub_dir.clone(),
+            home: dirs_home(),
+            claude_inbox,
+            desktop,
+            embedded: true,
+        };
+        let opts = ListenOptions {
+            interval_secs: 30,
+            heartbeat_secs: 60,
+            once: false,
+        };
+        let msg = match run_loop(opts, env).await {
+            Ok(()) => return,
+            Err(e) => e.to_string(),
+        };
+        if msg.contains("already listening") {
+            *out.lock().unwrap() = None;
+            tokio::time::sleep(retry).await;
+            continue;
+        }
+        let rejected = msg.contains(TOKEN_REJECTED);
+        *out.lock().unwrap() = Some(msg);
+        // A rejected token needs a new registration; the same one would be
+        // rejected again. Anything else (a file error) may pass.
+        loop {
+            tokio::time::sleep(retry).await;
+            let now = registration_key(&paths.runner_file);
+            if !rejected || (now.is_some() && now != started_with) {
+                break;
+            }
+        }
+        *out.lock().unwrap() = None;
+    }
 }
 
 /// Where the loop reads and writes, and what it may use; tests point it at
@@ -1045,7 +1091,8 @@ pub(crate) struct ListenEnv {
     pub hub_dir: PathBuf,
     pub home: PathBuf,
     pub claude_inbox: bool,
-    pub desktop: bool,
+    /// Sends a desktop notification and returns whether that worked.
+    pub desktop: Option<DesktopNotify>,
     /// Inside `dispatch status --listen`: no log lines, and Ctrl-C is left
     /// to the process.
     pub embedded: bool,
@@ -1153,7 +1200,7 @@ pub(crate) async fn run_loop(opts: ListenOptions, env: ListenEnv) -> anyhow::Res
                         state.last_error = Some("the runner token was rejected".into());
                         save_state(&state_path, &mut state);
                         anyhow::bail!(
-                            "the hub rejected the runner token (revoked or expired); run 'nexus dispatch runner register', open dispatches panes pick up the new registration"
+                            "{TOKEN_REJECTED} (revoked or expired); run 'nexus dispatch runner register', open dispatches panes pick up the new registration"
                         );
                     }
                     state.last_error = Some(super::dispatch_status::error_text(&e));
@@ -1162,6 +1209,7 @@ pub(crate) async fn run_loop(opts: ListenOptions, env: ListenEnv) -> anyhow::Res
             next_beat = Instant::now() + Duration::from_secs(opts.heartbeat_secs);
         }
 
+        let mut round_ok = beat_ok;
         let active = active_projects(&bindings);
         if bindings.is_empty() {
             state.state = "error".into();
@@ -1182,6 +1230,7 @@ pub(crate) async fn run_loop(opts: ListenOptions, env: ListenEnv) -> anyhow::Res
                     }
                 }
                 Err(e) => {
+                    round_ok = false;
                     state.state = "running".into();
                     state.last_error = Some(e);
                 }
@@ -1205,6 +1254,12 @@ pub(crate) async fn run_loop(opts: ListenOptions, env: ListenEnv) -> anyhow::Res
         if opts.once {
             // Report what this round delivered before leaving.
             let _ = heartbeat(&client, &state, &mut pending, &bindings).await;
+            if !round_ok {
+                anyhow::bail!(
+                    "could not check for Dispatches: {}",
+                    state.last_error.as_deref().unwrap_or("unknown error")
+                );
+            }
             return Ok(());
         }
         tokio::select! {
@@ -1380,7 +1435,8 @@ async fn poll(
             .await
             .map_err(|e| super::dispatch_status::error_text(&e))?;
         let mut dispatches: BTreeMap<String, Option<DispatchGetResponse>> = BTreeMap::new();
-        for c in candidates(&page.events, active) {
+        for group in candidates(&page.events, active) {
+            let c = &group[0];
             if !dispatches.contains_key(&c.event.dispatch_id) {
                 let d = match client.dispatch_get(&c.event.dispatch_id).await {
                     Ok(d) => Some(d),
@@ -1405,7 +1461,8 @@ async fn poll(
             let d = dispatches
                 .get(&c.event.dispatch_id)
                 .and_then(Option::as_ref);
-            if let Some(n) = build_notice(&c, d, &mode, &|id| file.name_of(id), file.notice_titles)
+            if let Some(n) =
+                group_notice(&group, d, &mode, &|id| file.name_of(id), file.notice_titles)
             {
                 if queue
                     .record(&n)
@@ -1440,7 +1497,7 @@ async fn deliver(
     sessions_dir: &Path,
     home: &Path,
     active: &BTreeSet<String>,
-    desktop: bool,
+    desktop: Option<DesktopNotify>,
     state: &mut RunnerState,
     pending: &mut Pending,
 ) {
@@ -1465,6 +1522,9 @@ async fn deliver(
             for (s, root) in &targets {
                 if delivered(&n.id, &s.session_id) {
                     reached = true;
+                    continue;
+                }
+                if !adapter.inbox {
                     continue;
                 }
                 let policy = inbound_policy(&inbound_sources(root, home));
@@ -1495,13 +1555,15 @@ async fn deliver(
                     }
                 }
             }
-            if !reached
-                && targets.is_empty()
-                && desktop
-                && !delivered(&n.id, "desktop")
-                && desktop_notify(&n.text)
-            {
-                if !running.is_empty() {
+            // Nothing can be pushed: no session, or no usable inbox. In the
+            // second case an earlier push to another session counts.
+            let to_desktop = if adapter.inbox {
+                !reached && targets.is_empty() && !delivered(&n.id, "desktop")
+            } else {
+                !done.iter().any(|d| d.id == n.id)
+            };
+            if to_desktop && desktop.is_some_and(|notify| notify(&n.text)) {
+                if targets.is_empty() && !running.is_empty() {
                     log(&format!(
                         "{} {}: none of the {} running sessions belongs to this project",
                         style("desktop").yellow(),
@@ -1677,7 +1739,7 @@ mod tests {
         first.message_id = Some("m0".into());
         let c = candidates(&[created, first], &active());
         assert_eq!(c.len(), 1);
-        assert_eq!(c[0].kind, NoticeKind::Incoming);
+        assert_eq!(c[0][0].kind, NoticeKind::Incoming);
     }
 
     #[test]
@@ -1691,8 +1753,11 @@ mod tests {
         let unbound = ev(13, "created", Q, "00000000-0000-4000-8000-0000000000cc");
         let c = candidates(&[reply, status, other, unbound], &active());
         assert_eq!(c.len(), 2);
-        assert_eq!((c[0].kind, c[0].event.id), (NoticeKind::NeedsReply, 11));
-        assert_eq!(c[1].kind, NoticeKind::Incoming);
+        assert_eq!(
+            (c[0][0].kind, c[0][0].event.id),
+            (NoticeKind::NeedsReply, 11)
+        );
+        assert_eq!(c[1][0].kind, NoticeKind::Incoming);
     }
 
     #[test]
@@ -2182,6 +2247,10 @@ mod tests {
         rejected_token: Option<String>,
         /// Written to the path on the first 401: a register elsewhere.
         renew_on_reject: Option<(PathBuf, String)>,
+        /// Requests answered with 401.
+        rejects: usize,
+        /// The event feed answers with something unreadable.
+        feed_down: bool,
     }
 
     type SharedHub = std::sync::Arc<std::sync::Mutex<Hub>>;
@@ -2204,6 +2273,7 @@ mod tests {
                     "projects": [{"project_id": P, "mode_requested": "notify", "mode_effective": mode,
                         "blocked_by": by, "writes_allowed": false, "cursor": h.cursor, "latest_event_id": latest}]})
             }
+            "dispatch_events" if h.feed_down => serde_json::json!({"events": "down"}),
             "dispatch_events" => {
                 let since = body["since"].as_i64().unwrap_or(0);
                 let events: Vec<_> = h
@@ -2270,6 +2340,7 @@ mod tests {
                                 })
                             });
                             if hit {
+                                h.rejects += 1;
                                 if let Some((path, body)) = h.renew_on_reject.take() {
                                     write_private(&path, &body).unwrap();
                                 }
@@ -2339,7 +2410,7 @@ mod tests {
             hub_dir: state_dir.clone(),
             home: dir.clone(),
             claude_inbox: true,
-            desktop: false,
+            desktop: None,
             embedded: false,
         };
         let once = || ListenOptions {
@@ -2503,7 +2574,7 @@ mod tests {
             hub_dir: state_dir.clone(),
             home: dir.clone(),
             claude_inbox: true,
-            desktop: false,
+            desktop: None,
             embedded: false,
         };
         let opts = ListenOptions {
@@ -2540,7 +2611,7 @@ mod tests {
             hub_dir: state_dir.clone(),
             home: dir.clone(),
             claude_inbox: true,
-            desktop: false,
+            desktop: None,
             embedded: false,
         };
         let opts = ListenOptions {
@@ -2610,7 +2681,7 @@ mod tests {
             hub_dir: state_dir.clone(),
             home: dir.clone(),
             claude_inbox: true,
-            desktop: false,
+            desktop: None,
             embedded: false,
         };
         let once = || ListenOptions {
@@ -2679,7 +2750,7 @@ mod tests {
             hub_dir: state_dir.clone(),
             home: dir.clone(),
             claude_inbox: true,
-            desktop: false,
+            desktop: None,
             embedded: false,
         };
         run_loop(
@@ -2775,5 +2846,175 @@ mod tests {
         )));
         assert!(n.quotes_title);
         assert!(inbox_message(&n.text, n.quotes_title).contains(UNTRUSTED_OPEN));
+    }
+
+    fn runner(url: &str, repo: &Path) -> RunnerFile {
+        let mut file = token_runner_file(url, "r1", "nxs_run_test");
+        file.projects[0].repo_path_hash = Some(repo_path_hash(repo));
+        file
+    }
+
+    fn env_in(dir: &Path, file: &RunnerFile) -> ListenEnv {
+        let runner_file = dir.join("dispatch-runner.json");
+        write_private(&runner_file, &serde_json::to_string(file).unwrap()).unwrap();
+        ListenEnv {
+            runner_file,
+            state_dir: dir.join("state"),
+            hub_dir: dir.join("hub"),
+            home: dir.to_path_buf(),
+            claude_inbox: true,
+            desktop: None,
+            embedded: false,
+        }
+    }
+
+    const ONCE: ListenOptions = ListenOptions {
+        interval_secs: 10,
+        heartbeat_secs: 60,
+        once: true,
+    };
+
+    /// The project's own reply right after the peer's message does not hide
+    /// that message, on either side.
+    #[test]
+    fn test_own_reply_does_not_hide_the_peer_message() {
+        let names = |id: &str| id.to_string();
+        let message = |id: i64, message: &str, source: &str, target: &str| {
+            let mut m = ev(id, "message_added", source, target);
+            m.dispatch_id = "d1".into();
+            m.message_type = Some("clarification".into());
+            m.message_id = Some(message.into());
+            m
+        };
+        let notice = |events: &[DispatchEvent], d: &DispatchGetResponse| {
+            let groups = candidates(events, &active());
+            assert_eq!(groups.len(), 1);
+            group_notice(&groups[0], Some(d), "notify", &names, false).map(|n| n.event_id)
+        };
+        // Incoming: the requester's m2, then our m1.
+        let events = [message(20, "m2", Q, P), message(21, "m1", Q, P)];
+        assert_eq!(notice(&events, &incoming("in_progress")), Some(20));
+        assert_eq!(notice(&events, &incoming("closed")), None);
+        assert_eq!(notice(&events[1..], &incoming("in_progress")), None);
+        // Outgoing: the peer's m2, then our m1.
+        let mut own = incoming("in_progress");
+        own.dispatch.source_project_id = P.into();
+        own.dispatch.target_project_id = Q.into();
+        let events = [message(30, "m2", P, Q), message(31, "m1", P, Q)];
+        assert_eq!(notice(&events, &own), Some(30));
+        // Two messages of the peer are one notice, for the latest.
+        let events = [message(30, "m0", P, Q), message(31, "m2", P, Q)];
+        assert_eq!(notice(&events, &own), Some(31));
+    }
+
+    /// Without a usable inbox a running session gets a desktop notification
+    /// instead, once per notice.
+    #[tokio::test]
+    async fn test_untested_version_falls_back_to_the_desktop() {
+        static SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn fake(_: &str) -> bool {
+            SENT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        }
+        let dir = temp("desktop");
+        let repo = dir.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let hub: SharedHub = Default::default();
+        let file = runner(&serve(hub.clone()).await, &repo);
+        let env = || ListenEnv {
+            claude_inbox: false,
+            desktop: Some(fake),
+            ..env_in(&dir, &file)
+        };
+        run_loop(ONCE, env()).await.unwrap();
+        hub.lock().unwrap().events.push(created(5));
+        let sock = dir.join("d.sock");
+        let _listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let sessions = dir.join("state").join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(
+            sessions.join("s1.json"),
+            serde_json::json!({"session_id": "s1", "cwd": repo, "socket": sock, "token": "t"})
+                .to_string(),
+        )
+        .unwrap();
+        run_loop(ONCE, env()).await.unwrap();
+        run_loop(ONCE, env()).await.unwrap();
+        assert_eq!(SENT.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let done = Queue::new(dir.join("state").join("notices")).deliveries(P);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].via, "desktop");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `--once` fails when the hub or its feed could not be read.
+    #[tokio::test]
+    async fn test_once_reports_a_failed_check() {
+        let dir = temp("once-fails");
+        let hub: SharedHub = Default::default();
+        let file = runner(&serve(hub.clone()).await, &dir);
+        run_loop(ONCE, env_in(&dir, &file)).await.unwrap();
+        hub.lock().unwrap().feed_down = true;
+        let e = run_loop(ONCE, env_in(&dir, &file)).await.unwrap_err();
+        assert!(e.to_string().contains("could not check"), "{e}");
+        hub.lock().unwrap().feed_down = false;
+        run_loop(ONCE, env_in(&dir, &file)).await.unwrap();
+        // Nothing listens there.
+        let gone = runner("http://127.0.0.1:1", &dir);
+        let e = run_loop(ONCE, env_in(&dir, &gone)).await.unwrap_err();
+        assert!(e.to_string().contains("could not check"), "{e}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Wait up to ten seconds for `done`.
+    async fn eventually(done: impl Fn() -> bool) -> bool {
+        for _ in 0..1000 {
+            if done() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    /// The pane's listener starts again after a passing file error, but not
+    /// with a token the hub rejected.
+    #[tokio::test]
+    async fn test_embedded_listener_recovers_from_a_file_error() {
+        let dir = temp("embedded");
+        let hub: SharedHub = Default::default();
+        let env = env_in(&dir, &runner(&serve(hub.clone()).await, &dir));
+        let paths = dispatch_runner::HubPaths {
+            runner_file: env.runner_file,
+            state_dir: env.state_dir,
+            hub_dir: env.hub_dir.clone(),
+        };
+        let start = || {
+            let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let (paths, out) = (paths.clone(), slot.clone());
+            let task = tokio::spawn(async move {
+                embedded_loop(paths, true, None, Duration::from_millis(20), &out).await
+            });
+            (slot, task)
+        };
+        // A file where the directory belongs.
+        fs::write(&env.hub_dir, "").unwrap();
+        let (slot, task) = start();
+        assert!(eventually(|| slot.lock().unwrap().is_some()).await);
+        assert!(hub.lock().unwrap().heartbeats.is_empty());
+        fs::remove_file(&env.hub_dir).unwrap();
+        assert!(eventually(|| !hub.lock().unwrap().heartbeats.is_empty()).await);
+        assert!(slot.lock().unwrap().is_none());
+        task.abort();
+        let _ = task.await;
+
+        hub.lock().unwrap().rejected_token = Some("nxs_run_test".into());
+        let (slot, task) = start();
+        assert!(eventually(|| slot.lock().unwrap().is_some()).await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(hub.lock().unwrap().rejects, 1, "no retry with that token");
+        assert!(slot.lock().unwrap().is_some());
+        task.abort();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

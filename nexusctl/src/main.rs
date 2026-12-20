@@ -796,6 +796,8 @@ pub enum DispatchAction {
         heartbeat: u64,
 
         /// One poll and delivery round, then exit.
+        ///
+        /// Exits non-zero when the hub could not be read.
         #[arg(long)]
         once: bool,
     },
