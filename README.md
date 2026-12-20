@@ -252,6 +252,39 @@ A variable that has no home yet may sit at the end of `.env.nexus.local`
 with one comment line giving the date and purpose, until it moves to its
 layer. Keep env files that hold secrets at mode `600`.
 
+**Encrypted env file.** A project can commit `secrets/nexus.enc.env`, a
+dotenv file encrypted with [sops](https://getsops.io) for age recipients.
+When it exists, it replaces `.env.nexus.local`, which is then ignored:
+
+- `nexus run` decrypts it once per start, in memory, after its checks and
+  before the tool opens. `sops` uses the terminal for a PIN or a touch. No
+  value is written to disk or printed. When every variable of the file is
+  already set in the shell, nothing is decrypted.
+- Needed on PATH: `sops` 3.13.3 or later and, for a YubiKey,
+  `age-plugin-yubikey`. Without `SOPS_AGE_KEY_FILE` the identity is read from
+  `~/.config/sops/age/keys.txt` when that file exists.
+- If the file cannot be used, the start stops. `.env.nexus.local` is never
+  used instead.
+- Everyone who can push can write this file, so it is trusted like
+  `.nexus/env`: the refused variables and the allow-list apply, and
+  `ANTHROPIC_*`, `*_BASE_URL`, `NEXUS_TRUSTED_SENTRY_HOSTS` and
+  `NEXUS_PROJECT_TOKEN` are not taken from it. A file whose sops metadata
+  names another key source than age (KMS, Vault, PGP) is refused before
+  `sops` runs.
+- `nexus project link` and `rotate` keep the project token in
+  `~/.config/nexus/project-tokens.toml` only, and `nexus run` exports it from
+  there.
+- `nexus status`, `nexus preflight` and `nexus run --dry-run` never decrypt.
+  They show the names and report "value not checked".
+
+| Message | What to do |
+|---|---|
+| `needs sops 3.13.3 or later on PATH` | Add `sops` to the project's devbox and start from there |
+| `could not decrypt` | Read the message of `sops` above it: plug in the YubiKey, enter the PIN, or create the identity file the hint names |
+| `only age recipients are accepted` | Encrypt the file again for age recipients only |
+| `is not encrypted with sops` | The file holds plain text: encrypt it, and replace the secrets if it was pushed |
+| `has no NAME once decrypted` | The file changed during the start: run `nexus run` again |
+
 This repository's own `.env.nexus.local` holds only `NEXUS_API_URL` (and
 `NEXUS_PROJECT_TOKEN` once linked). The access token comes from `nexus login`,
 not from an env file; the CLI needs no other environment file.
@@ -760,7 +793,9 @@ object). `run --dry-run` adds `tool`. `run --dry-run` and `status` add
 `env_filter`: `mode` (`warn` or `enforce`), `not_allowed` (names of env-file
 variables outside the allow-list) and `not_allowed_unnamed` (how many more
 have an unusual name, which is not shown because it may be part of a value);
-`null` or absent when the command ended before the env files were read.
+`null` or absent when the command ended before the env files were read. With
+an encrypted env file both add `encrypted_env`: its `file` and the `names` in
+it.
 
 The exit code is the same with and without `--json`; the first that applies:
 

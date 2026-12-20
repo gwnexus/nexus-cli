@@ -169,12 +169,24 @@ impl EnvFilter {
         let root = super::run::resolve_agentic_root(workspace);
         add(read_untracked(&workspace.join(root).join("env")), false);
         add(platform.clone(), false);
-        add(read_untracked(&workspace.join(".env.nexus.local")), true);
+        let encrypted = super::enc_env::exists(workspace);
+        if !encrypted {
+            add(read_untracked(&workspace.join(".env.nexus.local")), true);
+        }
+        let enc = super::enc_env::inspect(workspace).ok().flatten();
+        let enc_names = enc.iter().flat_map(|e| &e.names);
+        vars.retain(|k, _| !enc.as_ref().is_some_and(|e| e.names.contains(k)));
         let dropped = vars
             .iter()
             .filter(|(k, _)| std::env::var(k).is_err())
             .filter(|(k, (v, user))| self.verdict(k, v, *user) == Verdict::NotAllowed)
-            .map(|(k, _)| k.as_str());
+            .map(|(k, _)| k.as_str())
+            .chain(
+                enc_names
+                    .filter(|k| std::env::var(k).is_err())
+                    .filter(|k| super::enc_env::verdict(self, k, "") == Verdict::NotAllowed)
+                    .map(String::as_str),
+            );
         self.report(dropped)
     }
 }

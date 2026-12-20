@@ -19,6 +19,7 @@ pub(crate) mod dispatch_runner;
 mod dispatch_status;
 pub(crate) mod display;
 mod doctor;
+mod enc_env;
 mod env_cmd;
 mod env_filter;
 mod fork_base;

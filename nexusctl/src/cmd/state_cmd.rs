@@ -157,6 +157,25 @@ pub async fn status(api_url: &str, api_url_source: &str, json: bool) -> anyhow::
     if let Some(row) = env_report.check(env_filter::MODE) {
         report.check("env-allow-list", &row);
     }
+    let encrypted_env = match super::enc_env::inspect(&workspace) {
+        Ok(None) => None,
+        Ok(Some(enc)) => {
+            report.extra.insert(
+                "encrypted_env".into(),
+                serde_json::json!({ "file": super::enc_env::FILE, "names": enc.names }),
+            );
+            let names: Vec<_> = enc.names.into_iter().collect();
+            Some(CheckResult::Pass(format!(
+                "{} ({}), values not checked",
+                super::enc_env::FILE,
+                names.join(", ")
+            )))
+        }
+        Err(e) => Some(CheckResult::Fail(format!("{e:#}"))),
+    };
+    if let Some(row) = &encrypted_env {
+        report.check("encrypted-env", row);
+    }
     report.exit_code = exit_code(
         false,
         false,
@@ -211,6 +230,9 @@ pub async fn status(api_url: &str, api_url_source: &str, json: bool) -> anyhow::
             style("nexus run").bold()
         ),
     );
+    if let Some(row) = &encrypted_env {
+        super::display::status_line("Encrypted env:", row.message());
+    }
     if let Some(c) = &classification {
         super::display::status_line("Classification:", super::classification::summary_line(c));
     }

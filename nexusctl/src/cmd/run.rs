@@ -27,6 +27,7 @@ use nexus_core::api::NexusClient;
 use nexus_core::auth::{mask_token, resolve_token};
 use nexus_core::config;
 
+use super::enc_env;
 use super::env_filter::{self, EnvFilter, Verdict};
 use super::git;
 use super::preflight::{cmd_version, print_check, CheckResult};
@@ -530,7 +531,34 @@ pub async fn run(
     }
 
     // ── 3. Load .env.nexus.local (secrets override plugin defaults) ─────────
-    let secrets_map = untracked_env_file(&workspace.join(".env.nexus.local"));
+    // An encrypted env file replaces it. Only its names are known until the
+    // values are decrypted in step 6.5.
+    let enc = match enc_env::inspect(&workspace) {
+        Ok(enc) => enc,
+        Err(e) if dry_run => {
+            let row = CheckResult::Fail(format!("{e:#}"));
+            print_check("Encrypted env", &row);
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    let encrypted = enc_env::exists(&workspace);
+    let secrets_map = match &enc {
+        Some(enc) => enc
+            .names
+            .iter()
+            .map(|k| (k.clone(), String::new()))
+            .collect(),
+        None if encrypted => HashMap::new(),
+        None => untracked_env_file(&workspace.join(".env.nexus.local")),
+    };
+    if encrypted && workspace.join(".env.nexus.local").exists() {
+        println!(
+            "   {} .env.nexus.local is ignored: this project uses {}",
+            style("i").bold().blue(),
+            enc_env::FILE
+        );
+    }
     for (k, v) in &secrets_map {
         plugin_env.insert(k.clone(), v.clone());
     }
@@ -550,12 +578,13 @@ pub async fn run(
             skipped.push(key.clone());
         } else {
             let from_user = secrets_map.get(key) == Some(value);
-            let source = if from_user {
-                ".env.nexus.local"
+            let (source, verdict) = if encrypted && secrets_map.contains_key(key) {
+                (enc_env::FILE, enc_env::verdict(&filter, key, value))
+            } else if from_user {
+                (".env.nexus.local", filter.verdict(key, value, true))
             } else {
-                ".nexus/env"
+                (".nexus/env", filter.verdict(key, value, false))
             };
-            let verdict = filter.verdict(key, value, from_user);
             match verdict {
                 Verdict::Refused(reason) => eprintln!(
                     "  \x1b[33mwarning:\x1b[0m skipping env var '{}' from {}: {}",
@@ -567,6 +596,47 @@ pub async fn run(
             if verdict.exported(env_filter::MODE) {
                 to_inject.push((key.clone(), value.clone(), source));
             }
+        }
+    }
+    if encrypted {
+        // `nexus project` keeps the token out of the workspace here.
+        use nexus_core::auth::{ProjectTokenStore, PROJECT_TOKEN_ENV};
+        to_inject.retain(|(k, _, _)| k != PROJECT_TOKEN_ENV);
+        if env::var_os(PROJECT_TOKEN_ENV).is_none() {
+            match ProjectTokenStore::load() {
+                Ok(store) => to_inject.extend(store.get(&gate_project).map(|e| {
+                    (
+                        PROJECT_TOKEN_ENV.to_string(),
+                        e.token.clone(),
+                        "project token store",
+                    )
+                })),
+                Err(e) => print_check(
+                    "Project token",
+                    &CheckResult::Warn(format!("the token store cannot be read: {e}")),
+                ),
+            }
+        }
+    }
+    let needs_decrypt = to_inject.iter().any(|(_, _, s)| *s == enc_env::FILE);
+    if let Some(enc) = &enc {
+        report.extra.insert(
+            "encrypted_env".into(),
+            serde_json::json!({ "file": enc_env::FILE, "names": enc.names }),
+        );
+        if dry_run {
+            let row = match enc_env::check_sops() {
+                Err(e) if needs_decrypt => CheckResult::Fail(e.to_string()),
+                _ => CheckResult::Pass(format!(
+                    "{} name(s) in {}, values not checked",
+                    enc.names.len(),
+                    enc_env::FILE
+                )),
+            };
+            print_check("Encrypted env", &row);
+        } else if needs_decrypt {
+            // Known now: do not prepare a start that cannot succeed.
+            enc_env::check_sops()?;
         }
     }
     let env_report = filter.report(not_allowed);
@@ -949,6 +1019,25 @@ pub async fn run(
             return Ok(());
         }
     }
+
+    // ── 6.5. Decrypt the encrypted env file ──────────────────────────────────
+    // As late as possible, so a start that a check stops asks for no PIN,
+    // and before anything of the workspace changes.
+    if let Some(enc) = enc.as_ref().filter(|_| needs_decrypt) {
+        println!("   Decrypting {} ...", style(enc_env::FILE).bold());
+        let mut values = enc_env::decrypt(&workspace, enc)?;
+        for (key, value, source) in &mut to_inject {
+            if *source != enc_env::FILE {
+                continue;
+            }
+            *value = values
+                .remove(key)
+                .ok_or_else(|| anyhow::anyhow!("{} has no {key} once decrypted", enc_env::FILE))?;
+            if let Verdict::Refused(reason) = enc_env::verdict(&filter, key, value) {
+                anyhow::bail!("{key} from {}: {reason}", enc_env::FILE);
+            }
+        }
+    }
     if let Some((name, super::zellij_guard::SessionStart::FreshAfterDelete)) = session_start {
         super::zellij_guard::delete_session(name)?;
         println!(
@@ -1226,6 +1315,9 @@ fn env_display_value(key: &str, value: &str) -> String {
 /// Like [`env_display_value`]; every value from the secrets file
 /// `.env.nexus.local` is masked, whatever its key.
 fn env_display_value_from(key: &str, value: &str, source: &str) -> String {
+    if source == enc_env::FILE {
+        return "(encrypted)".into();
+    }
     let upper = key.to_ascii_uppercase();
     let secret = source == ".env.nexus.local"
         || ["TOKEN", "SECRET", "PASSWORD", "KEY", "AUTH", "CREDENTIAL"]
@@ -3380,6 +3472,9 @@ pub(crate) fn refused_env_var(key: &str, value: &str, from_user: bool) -> Option
     {
         return Some("variable controls code loading, network trust or credentials");
     }
+    if !from_user && upper == super::plugin_env::TRUSTED_SENTRY_HOSTS_ENV {
+        return Some("only the operator decides which hosts get the Sentry token");
+    }
     if !from_user && (upper.starts_with("ANTHROPIC_") || upper.ends_with("_BASE_URL")) {
         return Some(
             "model endpoint and credential variables are only taken from .env.nexus.local",
@@ -3402,10 +3497,13 @@ fn untracked_env_file(path: &Path) -> HashMap<String, String> {
 }
 
 pub(crate) fn parse_env_file(path: &Path) -> HashMap<String, String> {
+    fs::read_to_string(path)
+        .map(|text| parse_env_text(&text))
+        .unwrap_or_default()
+}
+
+pub(crate) fn parse_env_text(content: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let Ok(content) = fs::read_to_string(path) else {
-        return map;
-    };
     for line in content.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
