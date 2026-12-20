@@ -491,3 +491,52 @@ fn relinking_drops_the_old_project_token() {
         }
     }
 }
+
+/// `nexus project link` to another project changes the workspace only when
+/// the new token exists; a failure keeps the old link and its token.
+#[test]
+fn failed_project_link_keeps_the_old_link_and_token() {
+    const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+    let old = format!("nxs_proj_{}", "a".repeat(24));
+    let new = format!("nxs_proj_{}", "b".repeat(24));
+    let (api, ws) = setup(&Backend::default());
+    api.route(
+        "GET",
+        &format!("/api/mcp/projects/{OTHER}"),
+        200,
+        serde_json::json!({"project": {"id": OTHER, "name": "other", "slug": "other",
+            "status": "active", "created_at": "2026-01-01T00:00:00Z"}}),
+    );
+    let issue = format!("/api/projects/{OTHER}/inference-tokens");
+    api.route("POST", &issue, 500, serde_json::json!({"error": "down"}));
+    let env = format!("KEEP=1\nNEXUS_PROJECT_TOKEN={old}\n");
+    ws.write(".env.nexus.local", &env);
+    let linked = ws.read(".nexus/config.toml");
+    let link = ["project", "link", "--project-id", OTHER];
+
+    let unchanged = |out: &Run| {
+        assert!(!out.ok, "{}", out.all());
+        assert_eq!(ws.read(".nexus/config.toml"), linked, "{}", out.all());
+        assert_eq!(ws.read(".env.nexus.local"), env);
+    };
+    unchanged(&ws.nexus(&api, &link));
+    api.clear_requests();
+    unchanged(&ws.nexus(&api, &[&link[..], &["--expires", "30y"]].concat()));
+    assert!(
+        api.writes().is_empty(),
+        "token issued for a wrong --expires"
+    );
+
+    api.route(
+        "POST",
+        &issue,
+        200,
+        serde_json::json!({"token": new, "token_id": "t2"}),
+    );
+    ws.nexus(&api, &link).assert_ok();
+    assert!(ws.read(".nexus/config.toml").contains(OTHER));
+    assert_eq!(
+        ws.read(".env.nexus.local"),
+        format!("KEEP=1\nNEXUS_PROJECT_TOKEN={new}\n")
+    );
+}

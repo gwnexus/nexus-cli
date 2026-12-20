@@ -38,6 +38,10 @@ pub async fn link(
     );
     println!();
 
+    // Everything that can be wrong locally stops the command before a token
+    // is issued.
+    let expires_at = expires.map(parse_expires).transpose()?;
+    config::load_project_config(None)?;
     let token = require_token()?;
     let client = NexusClient::new(api_url, Some(token))?;
 
@@ -53,11 +57,6 @@ pub async fn link(
     let runtime = match runtime_id {
         Some(r) if !r.trim().is_empty() => r.trim().to_string(),
         _ => default_runtime_id(),
-    };
-
-    let expires_at = match expires {
-        Some(raw) => Some(parse_expires(raw)?),
-        None => None,
     };
 
     let profile_ceiling = if restrict_profiles.is_empty() {
@@ -91,6 +90,9 @@ pub async fn link(
     persist_token(&project.id, &issued, &runtime, None)?;
     let workspace = std::env::current_dir()?;
     sync_env_token(&workspace, issued.token.expose())?;
+    // Last: a failure before this keeps the old link with its old token,
+    // never the new project with the old project's token.
+    ensure_workspace_linked(&project.id, &project.name, &project.slug)?;
 
     println!();
     println!(
@@ -447,10 +449,11 @@ pub async fn status(api_url: &str, project_id: Option<&str>) -> anyhow::Result<(
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// A resolved project (id + display name).
+/// A resolved project (id, display name, slug).
 struct ResolvedProject {
     id: String,
     name: String,
+    slug: String,
 }
 
 /// Resolve the project ID for rotate/unlink/status (no interactive fallback).
@@ -459,7 +462,7 @@ fn resolve_project_id(cli_project_id: Option<&str>) -> anyhow::Result<String> {
     config::resolve_project_id(cli_project_id, Some(&workspace)).map_err(|e| anyhow::anyhow!(e))
 }
 
-/// Resolve the target project for `link`, writing the workspace link if needed.
+/// Resolve the target project for `link`; the workspace link is not changed.
 ///
 /// Priority: explicit `--project-id` > existing `.nexus/config.toml` link >
 /// interactive selection from the user's project memberships.
@@ -473,11 +476,10 @@ async fn resolve_or_select_project(
             .get_project(pid)
             .await
             .map_err(|e| anyhow::anyhow!("Cannot access project '{}': {}", pid, e))?;
-        let slug = resp.project.slug.clone().unwrap_or_default();
-        ensure_workspace_linked(&resp.project.id, &resp.project.name, &slug)?;
         return Ok(ResolvedProject {
             id: resp.project.id,
             name: resp.project.name,
+            slug: resp.project.slug.unwrap_or_default(),
         });
     }
 
@@ -487,6 +489,7 @@ async fn resolve_or_select_project(
             return Ok(ResolvedProject {
                 id: linked.id,
                 name: linked.name,
+                slug: linked.slug,
             });
         }
     }
@@ -515,11 +518,10 @@ async fn resolve_or_select_project(
 
     let selection = read_selection(resp.projects.len())?;
     let chosen = resp.projects[selection].clone();
-    let slug = chosen.slug.clone().unwrap_or_default();
-    ensure_workspace_linked(&chosen.id, &chosen.name, &slug)?;
     Ok(ResolvedProject {
         id: chosen.id,
         name: chosen.name,
+        slug: chosen.slug.unwrap_or_default(),
     })
 }
 
