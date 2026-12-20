@@ -12,6 +12,7 @@ use nexus_core::auth::resolve_token;
 use nexus_core::config;
 use nexus_core::hash::sha256_hex;
 
+use super::enc_env;
 use super::env_filter::{self, EnvFilter};
 use super::machine::{
     exit_code, exit_error, Decision, JsonOut, Report, EXIT_NOT_LINKED, EXIT_UNEXPECTED,
@@ -150,24 +151,29 @@ pub async fn status(api_url: &str, api_url_source: &str, json: bool) -> anyhow::
             CheckResult::Pass("no pending changes".into())
         },
     );
-    let env_report = EnvFilter::load(&workspace).inspect(&workspace, &state.export.plugin_env);
+    let env_filter = EnvFilter::load(&workspace);
+    let secrets = enc_env::Setting::parse(state.export.env_secrets.as_deref());
+    let env_report = env_filter.inspect(&workspace, &state.export.plugin_env, secrets.encrypted());
     report
         .extra
         .insert("env_filter".into(), env_report.json(env_filter::MODE));
     if let Some(row) = env_report.check(env_filter::MODE) {
         report.check("env-allow-list", &row);
     }
-    let encrypted_env = match super::enc_env::inspect(&workspace) {
-        Ok(None) => None,
+    let encrypted_env = match enc_env::inspect(&workspace, secrets) {
+        Ok(None) => enc_env::unused_note(&workspace, secrets).map(CheckResult::Info),
         Ok(Some(enc)) => {
+            if let Some(row) = enc_env::not_allowed(&env_filter, &enc) {
+                report.check("encrypted-env-allow-list", &row);
+            }
             report.extra.insert(
                 "encrypted_env".into(),
-                serde_json::json!({ "file": super::enc_env::FILE, "names": enc.names }),
+                serde_json::json!({ "file": enc_env::FILE, "names": enc.names }),
             );
             let names: Vec<_> = enc.names.into_iter().collect();
             Some(CheckResult::Pass(format!(
                 "{} ({}), values not checked",
-                super::enc_env::FILE,
+                enc_env::FILE,
                 names.join(", ")
             )))
         }

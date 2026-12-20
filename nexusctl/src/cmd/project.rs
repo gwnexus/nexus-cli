@@ -9,8 +9,8 @@
 //! - Canonical secret store: `~/.config/nexus/project-tokens.toml` (mode 0600).
 //! - Workspace exposure: `NEXUS_PROJECT_TOKEN` written to the gitignored
 //!   `.env.nexus.local`, which OpenCode / `nexus run` load automatically. A
-//!   workspace with an encrypted env file ignores that file: there the token
-//!   stays in the store, and `nexus run` exports it from there.
+//!   project with an encrypted env file does not use that file: there the
+//!   token stays in the store, and `nexus run` exports it from there.
 //! - `NEXUS_PROJECT_TOKEN` in the environment always overrides the store (CI).
 //!
 //! Subcommands: `link`, `rotate`, `unlink`, `status`.
@@ -23,7 +23,7 @@ use nexus_core::api::{InferenceTokenIssueRequest, NexusClient, ProfileCeiling};
 use nexus_core::auth::{require_token, ProjectTokenEntry, ProjectTokenStore, PROJECT_TOKEN_ENV};
 use nexus_core::config::{self, ProjectConfig, ProjectInfo};
 
-use super::enc_env;
+use super::enc_env::{self, Setting};
 
 /// Name of the gitignored workspace secrets file that exposes the token.
 const ENV_LOCAL_FILE: &str = ".env.nexus.local";
@@ -93,7 +93,9 @@ pub async fn link(
     // Persist to the canonical store and expose to the workspace.
     persist_token(&project.id, &issued, &runtime, None)?;
     let workspace = std::env::current_dir()?;
-    let store_only = enc_env::exists(&workspace);
+    let store_only = Setting::fetch(&client, &project.id, &workspace)
+        .await
+        .encrypted();
     if !store_only {
         sync_env_token(&workspace, issued.token.expose())?;
     }
@@ -136,7 +138,9 @@ pub async fn rotate(api_url: &str, project_id: Option<&str>, finalize: bool) -> 
 
     let workspace = std::env::current_dir()?;
     let owns_workspace = workspace_linked_to(&workspace, &project_id)?;
-    let store_only = enc_env::exists(&workspace);
+    let store_only = Setting::fetch(&client, &project_id, &workspace)
+        .await
+        .encrypted();
 
     if finalize {
         if let Some(prev_id) = current.previous_token_id.clone() {
@@ -562,6 +566,7 @@ fn ensure_workspace_linked(id: &str, name: &str, slug: &str) -> anyhow::Result<(
         name: name.to_string(),
         slug: slug.to_string(),
         agent_owner: None,
+        env_secrets: None,
         run_target: None,
         start_gate: None,
     });

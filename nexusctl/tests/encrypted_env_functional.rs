@@ -7,7 +7,8 @@ use common::*;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
-const ENC: &str = "SENTRY_ACCESS_TOKEN=ENC[a]\nMYAPP_KEY=ENC[b]\nANTHROPIC_BASE_URL=ENC[c]\n\
+const ENC: &str =
+    "SENTRY_ACCESS_TOKEN=ENC[a]\nEDITOR_HOOK=ENC[e]\nMYAPP_KEY=ENC[b]\nANTHROPIC_BASE_URL=ENC[c]\n\
     NEXUS_PROJECT_TOKEN=ENC[d]\nsops_age__list_0__map_enc=x\n\
     sops_age__list_0__map_recipient=age1tagpq1abc\nsops_mac=ENC[m]\nsops_version=3.13.3\n";
 
@@ -19,13 +20,22 @@ struct Case {
 
 impl Case {
     fn new() -> Self {
-        let (api, ws) = setup(&Backend {
+        Self::with(Some("sops"))
+    }
+
+    fn backend(env_secrets: Option<&'static str>) -> Backend {
+        Backend {
+            env_secrets,
             start_gate: Some(
                 json!({"blocked": false, "path": "direct_provider", "reason": null,
                 "decided_at": "2026-12-20T00:00:00Z"}),
             ),
             ..Backend::default()
-        });
+        }
+    }
+
+    fn with(env_secrets: Option<&'static str>) -> Self {
+        let (api, ws) = setup(&Self::backend(env_secrets));
         ws.nexus(&api, &["pull", "--trust"]).assert_ok();
         let config = ws.read(".nexus/config.toml");
         ws.write(
@@ -126,6 +136,9 @@ fn run_decrypts_once_and_exports_the_allowed_values() {
     assert!(!env.contains("ANTHROPIC_BASE_URL"), "{env}");
     assert!(!env.contains("stale-value"), "{env}");
     assert!(!env.contains("SOPS_AGE_KEY_FILE"), "{env}");
+    // The allow-list is enforced for this file.
+    out.assert_contains("EDITOR_HOOK");
+    assert!(!env.contains("EDITOR_HOOK"), "{env}");
     for hidden in ["clear-", &token] {
         assert!(!out.all().contains(hidden), "{}", out.all());
     }
@@ -181,6 +194,8 @@ fn run_stops_when_the_file_cannot_be_used() {
     std::fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink("gone", &file).unwrap();
     c.assert_refused("not a regular file");
+    std::fs::remove_file(&file).unwrap();
+    c.assert_refused("there is no secrets/nexus.enc.env");
     assert!(c.home("sops.calls").is_none(), "sops saw a refused file");
 }
 
@@ -192,7 +207,7 @@ fn other_commands_only_read_the_names() {
         let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
         assert_eq!(out.code, Some(0), "{}", out.all());
         assert_eq!(v["encrypted_env"]["file"], "secrets/nexus.enc.env");
-        assert_eq!(v["encrypted_env"]["names"].as_array().unwrap().len(), 4);
+        assert_eq!(v["encrypted_env"]["names"].as_array().unwrap().len(), 5);
         assert!(!out.all().contains("stale-value"));
     }
     c.nexus(&["status"]).assert_contains("values not checked");
@@ -204,14 +219,45 @@ fn other_commands_only_read_the_names() {
     assert_eq!(out.code, Some(11), "{}", out.all());
 }
 
+/// A pushed file alone changes nothing: the project setting decides.
 #[test]
-fn run_without_the_file_uses_the_local_one() {
+fn other_projects_ignore_the_file() {
+    for setting in [None, Some("plain")] {
+        let c = Case::with(setting);
+        let out = c.start();
+        out.assert_contains("secrets/nexus.enc.env is not used");
+        let env = c.home("agent.env").unwrap();
+        assert!(env.contains("MYAPP_KEY=stale-value"), "{env}");
+        assert!(!env.contains("clear-"), "{env}");
+        c.nexus(&["status"]).assert_contains("is not used");
+        // Without the file there is nothing to say about it.
+        std::fs::remove_file(c.ws.path("secrets/nexus.enc.env")).unwrap();
+        let out = c.start();
+        assert!(!out.all().contains("nexus.enc.env"), "{}", out.all());
+        assert!(c.home("sops.calls").is_none());
+    }
+    // A value of a later Nexus is not guessed.
+    Case::with(Some("vault")).assert_refused("update the Nexus CLI");
+}
+
+/// Offline the last answer counts; a new answer replaces it.
+#[test]
+fn the_setting_is_recorded_for_offline_starts() {
     let c = Case::new();
-    std::fs::remove_file(c.ws.path("secrets/nexus.enc.env")).unwrap();
+    let offline = ["run", "--tool", "agent", "--skip-checks", "--no-db"];
+    c.nexus(&offline);
+    assert!(c.home("agent.env").unwrap().contains("clear-one"));
+    // Relinking the same project keeps it.
+    c.nexus(&["link", PROJECT_ID]);
+    assert!(c
+        .ws
+        .read(".nexus/config.toml")
+        .contains("env_secrets = \"sops\""));
+
+    Case::backend(Some("plain")).install(&c.api);
     c.start();
-    let env = c.home("agent.env").unwrap();
-    assert!(env.contains("MYAPP_KEY=stale-value"), "{env}");
-    assert!(c.home("sops.calls").is_none());
+    c.nexus(&offline);
+    assert!(c.home("agent.env").unwrap().contains("stale-value"));
 }
 
 #[test]

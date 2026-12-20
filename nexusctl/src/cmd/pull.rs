@@ -1491,6 +1491,15 @@ pub async fn run_with_root_hook(
                     "  warning: the cached start gate in .nexus/config.toml was not updated: {e}"
                 );
             }
+            if let Err(e) = nexus_core::config::update_env_secrets(
+                Some(&workspace),
+                &project_id,
+                af_export.env_secrets.as_deref(),
+            ) {
+                eprintln!(
+                    "  warning: the cached env_secrets setting in .nexus/config.toml was not updated: {e}"
+                );
+            }
             if let Some(message) = af_export
                 .start_gate
                 .as_ref()

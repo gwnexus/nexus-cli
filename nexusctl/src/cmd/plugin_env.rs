@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use nexus_core::api::{McpPreflightResponse, NexusClient, SentryDevTool};
 
-use super::enc_env;
+use super::enc_env::{self, Setting};
 use super::env_filter::{self, EnvFilter};
 use super::preflight::CheckResult;
 
@@ -67,9 +67,9 @@ impl EnvFiles {
 
 /// The env files `nexus run` exports, without git-tracked files. A variable
 /// `nexus run` keeps from the agent is not set for it.
-fn env_files(workspace: &Path) -> EnvFiles {
+fn env_files(workspace: &Path, secrets: Setting) -> EnvFiles {
     let filter = EnvFilter::load(workspace);
-    let encrypted = enc_env::exists(workspace);
+    let encrypted = secrets.encrypted();
     let mut out = EnvFiles {
         file: if encrypted {
             enc_env::FILE
@@ -90,11 +90,11 @@ fn env_files(workspace: &Path) -> EnvFiles {
         vars.retain(|k, v| filter.verdict(k, v, from_user).exported(env_filter::MODE));
         out.values.extend(vars);
     }
-    if let Ok(Some(enc)) = enc_env::inspect(workspace) {
+    if let Ok(Some(enc)) = enc_env::inspect(workspace, secrets) {
         out.encrypted = enc.names;
         out.values.retain(|k, _| !out.encrypted.contains(k));
         out.encrypted
-            .retain(|k| enc_env::verdict(&filter, k, "").exported(env_filter::MODE));
+            .retain(|k| enc_env::verdict(&filter, k, "").exported(enc_env::MODE));
     }
     out
 }
@@ -317,6 +317,7 @@ pub(crate) async fn checks(
     project_id: Option<&str>,
     workspace: &Path,
     live: bool,
+    secrets: Setting,
 ) -> Vec<(&'static str, CheckResult)> {
     let (Some(token), Some(project_id)) = (token, project_id) else {
         return vec![(
@@ -342,13 +343,13 @@ pub(crate) async fn checks(
             )];
         }
     };
-    let files = env_files(workspace);
+    let files = env_files(workspace, secrets);
     let mut out: Vec<(&'static str, CheckResult)> =
         evaluate(&resp, files.file, |name| files.local(name))
             .into_iter()
             .map(|c| ("plugin-env", c))
             .collect();
-    if let Err(e) = enc_env::inspect(workspace) {
+    if let Err(e) = enc_env::inspect(workspace, secrets) {
         out.push(("plugin-env", CheckResult::Fail(format!("{e:#}"))));
     }
     if live {
@@ -488,13 +489,13 @@ mod tests {
         .unwrap();
         let local = dir.path().join(".env.nexus.local");
         std::fs::write(&local, "NODE_OPTIONS=x\nSENTRY_X=x\n").unwrap();
-        let files = env_files(dir.path()).values;
+        let files = env_files(dir.path(), Setting::Plain).values;
         let mut names: Vec<_> = files.keys().map(String::as_str).collect();
         names.sort_unstable();
         assert_eq!(names, ["HEADROOM_MODE", "SENTRY_X"]);
         // From the operator's own file the same name counts.
         std::fs::write(&local, "ANTHROPIC_API_KEY=x\n").unwrap();
-        assert!(env_files(dir.path())
+        assert!(env_files(dir.path(), Setting::Plain)
             .values
             .contains_key("ANTHROPIC_API_KEY"));
     }

@@ -88,6 +88,7 @@ mod tests {
                     name: "NEXUS-CLI".to_string(),
                     slug: "nexus-cli".to_string(),
                     agent_owner: None,
+                    env_secrets: None,
                     run_target: None,
                     start_gate: None,
                 }),

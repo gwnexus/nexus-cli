@@ -40,7 +40,6 @@ pub(crate) enum Mode {
     /// Exported, with a warning that names it.
     Warn,
     /// Not exported, with the same warning.
-    #[allow(dead_code)] // the mode of the release after the transition
     Enforce,
 }
 
@@ -161,7 +160,14 @@ impl EnvFilter {
 
     /// The report for the env files of `workspace` and the platform's
     /// `platform` variables, as `nexus run` would see them in this shell.
-    pub fn inspect(&self, workspace: &Path, platform: &HashMap<String, String>) -> Report {
+    /// With `encrypted` the operator's file is out of use; the names of the
+    /// encrypted one are reported by [`super::enc_env::not_allowed`].
+    pub fn inspect(
+        &self,
+        workspace: &Path,
+        platform: &HashMap<String, String>,
+        encrypted: bool,
+    ) -> Report {
         let mut vars: HashMap<String, (String, bool)> = HashMap::new();
         let mut add = |map: HashMap<String, String>, from_user: bool| {
             vars.extend(map.into_iter().map(|(k, v)| (k, (v, from_user))));
@@ -169,24 +175,14 @@ impl EnvFilter {
         let root = super::run::resolve_agentic_root(workspace);
         add(read_untracked(&workspace.join(root).join("env")), false);
         add(platform.clone(), false);
-        let encrypted = super::enc_env::exists(workspace);
         if !encrypted {
             add(read_untracked(&workspace.join(".env.nexus.local")), true);
         }
-        let enc = super::enc_env::inspect(workspace).ok().flatten();
-        let enc_names = enc.iter().flat_map(|e| &e.names);
-        vars.retain(|k, _| !enc.as_ref().is_some_and(|e| e.names.contains(k)));
         let dropped = vars
             .iter()
             .filter(|(k, _)| std::env::var(k).is_err())
             .filter(|(k, (v, user))| self.verdict(k, v, *user) == Verdict::NotAllowed)
-            .map(|(k, _)| k.as_str())
-            .chain(
-                enc_names
-                    .filter(|k| std::env::var(k).is_err())
-                    .filter(|k| super::enc_env::verdict(self, k, "") == Verdict::NotAllowed)
-                    .map(String::as_str),
-            );
+            .map(|(k, _)| k.as_str());
         self.report(dropped)
     }
 }

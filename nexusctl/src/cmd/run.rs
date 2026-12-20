@@ -397,6 +397,8 @@ pub async fn run(
     // Code-signal report (at most once per 24 h), sent in the background
     // while the rest of the launch is prepared; awaited before the checks.
     let mut code_report = None;
+    // Where the operator's env values come from, as this run's export says.
+    let mut secrets = None;
     // What this run's export says about the start gate.
     let mut gate_answer = super::start_gate::Answer::NotAsked;
     // Why the export did not answer: Nexus not reachable, or the token
@@ -429,6 +431,15 @@ pub async fn run(
                             af_export.export_warnings.unwrap_or_default(),
                         );
                         super::start_gate::record(&workspace, &project_id, &gate_answer)?;
+                        let setting = af_export.env_secrets.as_deref();
+                        config::update_env_secrets(Some(&workspace), &project_id, setting)
+                            .map_err(|e| {
+                                anyhow::anyhow!(
+                                    "agent start refused: the project's env_secrets setting could \
+                                     not be recorded in .nexus/config.toml ({e})"
+                                )
+                            })?;
+                        secrets = Some(enc_env::Setting::parse(setting));
                         plugin_requirements = af_export.claude_plugin_requirements;
                         for (k, v) in af_export.plugin_env {
                             plugin_env.insert(k, v);
@@ -531,9 +542,14 @@ pub async fn run(
     }
 
     // ── 3. Load .env.nexus.local (secrets override plugin defaults) ─────────
-    // An encrypted env file replaces it. Only its names are known until the
-    // values are decrypted in step 6.5.
-    let enc = match enc_env::inspect(&workspace) {
+    // For a project set to encrypted env files, that file replaces it. Only
+    // its names are known until the values are decrypted in step 6.5.
+    let secrets = secrets.unwrap_or_else(|| enc_env::Setting::recorded(&workspace, &gate_project));
+    let encrypted = secrets.encrypted();
+    if let Some(note) = enc_env::unused_note(&workspace, secrets) {
+        println!("   {} {note}", style("i").bold().blue());
+    }
+    let enc = match enc_env::inspect(&workspace, secrets) {
         Ok(enc) => enc,
         Err(e) if dry_run => {
             let row = CheckResult::Fail(format!("{e:#}"));
@@ -542,7 +558,6 @@ pub async fn run(
         }
         Err(e) => return Err(e),
     };
-    let encrypted = enc_env::exists(&workspace);
     let secrets_map = match &enc {
         Some(enc) => enc
             .names
@@ -578,22 +593,29 @@ pub async fn run(
             skipped.push(key.clone());
         } else {
             let from_user = secrets_map.get(key) == Some(value);
-            let (source, verdict) = if encrypted && secrets_map.contains_key(key) {
-                (enc_env::FILE, enc_env::verdict(&filter, key, value))
-            } else if from_user {
-                (".env.nexus.local", filter.verdict(key, value, true))
+            let (source, mode, verdict) = if encrypted && secrets_map.contains_key(key) {
+                let verdict = enc_env::verdict(&filter, key, value);
+                (enc_env::FILE, enc_env::MODE, verdict)
             } else {
-                (".nexus/env", filter.verdict(key, value, false))
+                let source = if from_user {
+                    ".env.nexus.local"
+                } else {
+                    ".nexus/env"
+                };
+                let verdict = filter.verdict(key, value, from_user);
+                (source, env_filter::MODE, verdict)
             };
             match verdict {
                 Verdict::Refused(reason) => eprintln!(
                     "  \x1b[33mwarning:\x1b[0m skipping env var '{}' from {}: {}",
                     key, source, reason
                 ),
+                // Reported by `enc_env::not_allowed`.
+                Verdict::NotAllowed if source == enc_env::FILE => {}
                 Verdict::NotAllowed => not_allowed.push(key),
                 Verdict::Allowed => {}
             }
-            if verdict.exported(env_filter::MODE) {
+            if verdict.exported(mode) {
                 to_inject.push((key.clone(), value.clone(), source));
             }
         }
@@ -624,6 +646,9 @@ pub async fn run(
             "encrypted_env".into(),
             serde_json::json!({ "file": enc_env::FILE, "names": enc.names }),
         );
+        if let Some(row) = enc_env::not_allowed(&filter, enc) {
+            print_check("Encrypted env", &row);
+        }
         if dry_run {
             let row = match enc_env::check_sops() {
                 Err(e) if needs_decrypt => CheckResult::Fail(e.to_string()),
@@ -1005,6 +1030,7 @@ pub async fn run(
             countdown_secs,
             account,
             &gh_outcome,
+            secrets,
             billing_row,
             workspace_row,
             devbox_row,
@@ -2345,6 +2371,7 @@ async fn run_prelaunch_checks(
     countdown_secs: u64,
     account: Option<&str>,
     gh_outcome: &GhOutcome,
+    secrets: enc_env::Setting,
     billing_row: CheckResult,
     workspace_row: CheckResult,
     devbox_row: Option<CheckResult>,
@@ -2528,6 +2555,7 @@ async fn run_prelaunch_checks(
         linked_project_id.as_deref(),
         workspace,
         false,
+        secrets,
     )
     .await
     {

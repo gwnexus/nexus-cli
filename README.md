@@ -252,9 +252,13 @@ A variable that has no home yet may sit at the end of `.env.nexus.local`
 with one comment line giving the date and purpose, until it moves to its
 layer. Keep env files that hold secrets at mode `600`.
 
-**Encrypted env file.** A project can commit `secrets/nexus.enc.env`, a
-dotenv file encrypted with [sops](https://getsops.io) for age recipients.
-When it exists, it replaces `.env.nexus.local`, which is then ignored:
+**Encrypted env file.** A project set to `policy.env_secrets` = `sops` in
+Nexus keeps its values in `secrets/nexus.enc.env`, a committed dotenv file
+encrypted with [sops](https://getsops.io) for age recipients. Every other
+project (`plain`, the default, or a Nexus without the setting) works with
+`.env.nexus.local` as described above, needs neither sops nor a YubiKey, and
+ignores such a file with a notice. Without Nexus the last recorded setting
+counts. For a project set to `sops`:
 
 - `nexus run` decrypts it once per start, in memory, after its checks and
   before the tool opens. `sops` uses the terminal for a PIN or a touch. No
@@ -263,10 +267,11 @@ When it exists, it replaces `.env.nexus.local`, which is then ignored:
 - Needed on PATH: `sops` 3.13.3 or later and, for a YubiKey,
   `age-plugin-yubikey`. Without `SOPS_AGE_KEY_FILE` the identity is read from
   `~/.config/sops/age/keys.txt` when that file exists.
-- If the file cannot be used, the start stops. `.env.nexus.local` is never
-  used instead.
+- If the file is missing or cannot be used, the start stops.
+  `.env.nexus.local` is never used instead.
 - Everyone who can push can write this file, so it is trusted like
-  `.nexus/env`: the refused variables and the allow-list apply, and
+  `.nexus/env`: the refused variables apply, a variable outside the
+  allow-list is not exported (already in this version), and
   `ANTHROPIC_*`, `*_BASE_URL`, `NEXUS_TRUSTED_SENTRY_HOSTS` and
   `NEXUS_PROJECT_TOKEN` are not taken from it. A file whose sops metadata
   names another key source than age (KMS, Vault, PGP) is refused before
@@ -279,6 +284,7 @@ When it exists, it replaces `.env.nexus.local`, which is then ignored:
 
 | Message | What to do |
 |---|---|
+| `there is no secrets/nexus.enc.env` | Create the encrypted file, or set the project back to `plain` in Nexus |
 | `needs sops 3.13.3 or later on PATH` | Add `sops` to the project's devbox and start from there |
 | `could not decrypt` | Read the message of `sops` above it: plug in the YubiKey, enter the PIN, or create the identity file the hint names |
 | `only age recipients are accepted` | Encrypt the file again for age recipients only |

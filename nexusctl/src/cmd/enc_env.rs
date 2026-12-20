@@ -1,9 +1,10 @@
 //! The encrypted env file `secrets/nexus.enc.env` (sops, dotenv format).
 //!
-//! When it exists it replaces `.env.nexus.local`: `nexus run` decrypts it
-//! with `sops` in memory, right before the tool starts, and nothing else
-//! decrypts it. Key names are readable without a key, so every other check
-//! works on the names.
+//! Only a project set to `policy.env_secrets = sops` in Nexus uses it, and
+//! such a project uses nothing else: the file replaces `.env.nexus.local`.
+//! `nexus run` decrypts it with `sops` in memory, right before the tool
+//! starts, and nothing else decrypts it. Key names are readable without a
+//! key, so every other check works on the names.
 //!
 //! The file is tracked by git and its recipients are public keys, so anyone
 //! who can push can write one that decrypts: it is trusted like a platform
@@ -16,11 +17,17 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context};
+use nexus_core::api::NexusClient;
 use nexus_core::auth::PROJECT_TOKEN_ENV;
+use nexus_core::config;
 
-use super::env_filter::{EnvFilter, Verdict};
+use super::env_filter::{EnvFilter, Mode, Verdict};
+use super::preflight::CheckResult;
 
 pub(crate) const FILE: &str = "secrets/nexus.enc.env";
+
+/// The allow-list is enforced for this file from the start.
+pub(crate) const MODE: Mode = Mode::Enforce;
 
 const MIN_SOPS: (u64, u64, u64) = (3, 13, 3);
 
@@ -39,6 +46,52 @@ const METADATA: &[&str] = &[
     "sops_encrypted_comment_regex",
 ];
 
+const SETTING: &str = "policy.env_secrets";
+
+/// The project's `policy.env_secrets`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Setting {
+    /// `.env.nexus.local`; also what a backend without the setting means.
+    Plain,
+    Sops,
+    /// A value this version does not know: nothing may be assumed.
+    Unknown,
+}
+
+impl Setting {
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            None | Some("plain") => Setting::Plain,
+            Some("sops") => Setting::Sops,
+            Some(_) => Setting::Unknown,
+        }
+    }
+
+    /// What the last pull or online run recorded for `project_id`.
+    pub fn recorded(workspace: &Path, project_id: &str) -> Self {
+        let project = config::load_linked_project(Some(workspace)).ok().flatten();
+        Self::parse(
+            project
+                .filter(|p| p.id == project_id)
+                .and_then(|p| p.env_secrets)
+                .as_deref(),
+        )
+    }
+
+    /// Ask Nexus, else take the recorded value.
+    pub async fn fetch(client: &NexusClient, project_id: &str, workspace: &Path) -> Self {
+        match client.get_project_settings(project_id).await {
+            Ok(s) => Self::parse(s.settings.get(SETTING).and_then(|v| v.as_str())),
+            Err(_) => Self::recorded(workspace, project_id),
+        }
+    }
+
+    /// Whether `.env.nexus.local` is out of use.
+    pub fn encrypted(self) -> bool {
+        self != Setting::Plain
+    }
+}
+
 /// What the file shows without a key.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Encrypted {
@@ -47,17 +100,25 @@ pub(crate) struct Encrypted {
     yubikey: bool,
 }
 
-/// Whether the workspace uses an encrypted env file. A broken link counts:
-/// the file was meant to be there, so `.env.nexus.local` must not step in.
+/// Whether there is such a file, whatever the project's setting.
 pub(crate) fn exists(workspace: &Path) -> bool {
     std::fs::symlink_metadata(workspace.join(FILE)).is_ok()
 }
 
-/// The readable part of the file, `None` without one. An error means the
-/// file must not be used, and nothing else may take its place.
-pub(crate) fn inspect(workspace: &Path) -> anyhow::Result<Option<Encrypted>> {
-    if !exists(workspace) {
-        return Ok(None);
+/// The readable part of the file, `None` for a project that does not use
+/// one. An error means there is no usable file, and nothing else may take
+/// its place.
+pub(crate) fn inspect(workspace: &Path, setting: Setting) -> anyhow::Result<Option<Encrypted>> {
+    match setting {
+        Setting::Plain => return Ok(None),
+        Setting::Unknown => bail!(
+            "this version does not know the project's {SETTING} setting; update the Nexus CLI"
+        ),
+        Setting::Sops if !exists(workspace) => bail!(
+            "the project is set to {SETTING} = sops, but there is no {FILE}; .env.nexus.local \
+             is not used instead"
+        ),
+        Setting::Sops => {}
     }
     let path = workspace.join(FILE);
     if !std::fs::symlink_metadata(&path)?.is_file() {
@@ -116,6 +177,30 @@ pub(crate) fn verdict(filter: &EnvFilter, key: &str, value: &str) -> Verdict {
         );
     }
     filter.verdict(key, value, false)
+}
+
+/// The row for a file the project does not use.
+pub(crate) fn unused_note(workspace: &Path, setting: Setting) -> Option<String> {
+    (setting == Setting::Plain && exists(workspace))
+        .then(|| format!("{FILE} is not used: the project is not set to {SETTING} = sops in Nexus"))
+}
+
+/// The variables of the file that the allow-list keeps from the agent. The
+/// repository chose them, so there is no transition as for the other files.
+pub(crate) fn not_allowed(filter: &EnvFilter, enc: &Encrypted) -> Option<CheckResult> {
+    let names: Vec<&str> = enc
+        .names
+        .iter()
+        .filter(|k| verdict(filter, k, "") == Verdict::NotAllowed)
+        .map(String::as_str)
+        .collect();
+    (!names.is_empty()).then(|| {
+        CheckResult::Warn(format!(
+            "not on the allow-list, not exported to the agent from {FILE}: {}. Allow a name with \
+             [env] allow = [\"NAME\"] in .nexus/config.toml",
+            names.join(", ")
+        ))
+    })
 }
 
 /// `sops 3.13.3 (latest)` and similar.
@@ -263,6 +348,25 @@ mod tests {
         assert_eq!(verdict(&f, "SENTRY_ACCESS_TOKEN", ""), Verdict::Allowed);
         assert_eq!(verdict(&f, "MYAPP_KEY", ""), Verdict::Allowed);
         assert_eq!(verdict(&f, "OTHER_KEY", ""), Verdict::NotAllowed);
+    }
+
+    #[test]
+    fn test_setting_decides_not_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        assert_eq!(Setting::parse(None), Setting::Plain);
+        assert_eq!(Setting::parse(Some("plain")), Setting::Plain);
+        assert_eq!(Setting::parse(Some("vault")), Setting::Unknown);
+        assert_eq!(Setting::parse(Some("")), Setting::Unknown);
+        assert!(inspect(ws, Setting::Plain).unwrap().is_none());
+        assert!(unused_note(ws, Setting::Plain).is_none());
+        assert!(inspect(ws, Setting::Sops).is_err());
+        std::fs::create_dir(ws.join("secrets")).unwrap();
+        std::fs::write(ws.join(FILE), META).unwrap();
+        assert!(inspect(ws, Setting::Plain).unwrap().is_none());
+        assert!(unused_note(ws, Setting::Plain).is_some());
+        assert!(inspect(ws, Setting::Sops).unwrap().is_some());
+        assert!(inspect(ws, Setting::Unknown).is_err());
     }
 
     #[test]
