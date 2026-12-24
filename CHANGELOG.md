@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-24
+
+Same code as 0.55.0-rc.4. The entries of the four release candidates below describe all changes since 0.54.0. The most important ones when updating:
+
+- A start on the Nexus Gateway path needs a current answer from Nexus that allows it.
+- `nexus preflight`, `nexus status` and `nexus run` use fixed exit codes, and `--json` prints one object. Scripts that expect exit code 0 or 1 need a check.
+- `nexus run` warns about env-file variables outside the allow-list. They are still exported; the next minor release stops that.
+
 ## [0.55.0-rc.4] - 2026-12-20
 
 ### Fixed
