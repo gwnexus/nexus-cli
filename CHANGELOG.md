@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **The managed exclude block lists every path the server sends.** `nexus pull` left out a path that a hand-written line in `.git/info/exclude` already listed, so removing that line made the path visible to git until the next pull. The block now holds the path as well; your own lines stay as they are. A repeated pull no longer moves an unchanged block to the end of the file.
+
 ## [0.55.0] - 2026-12-24
 
 Same code as 0.55.0-rc.4. The entries of the four release candidates below describe all changes since 0.54.0. The most important ones when updating:

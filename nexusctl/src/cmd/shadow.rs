@@ -602,18 +602,14 @@ fn block_entries(content: &str, marker_start: &str, marker_end: &str) -> Vec<Str
 }
 
 /// Rewrite the managed block in `.git/info/exclude` of the repository
-/// containing `workspace` so it holds exactly the valid `paths` not already
-/// listed elsewhere in the file (an empty list removes the block), and
-/// report which excluded paths git still tracks. Best effort: outside a git
-/// repository, or when the file cannot be written, nothing happens.
+/// containing `workspace` so it holds exactly the valid `paths` (an empty list
+/// removes the block), and report which excluded paths git still tracks. A
+/// path also listed by hand outside the block is written too: the block alone
+/// shows what is managed, and removing the hand-written line un-hides nothing.
+/// Best effort: outside a git repository, or when the file cannot be written,
+/// nothing happens.
 pub fn apply_server_excludes(workspace: &Path, paths: &[String]) -> ServerExcludeReport {
-    apply_exclude_block(
-        workspace,
-        SERVER_MARKER_START,
-        SERVER_MARKER_END,
-        paths,
-        true,
-    )
+    apply_exclude_block(workspace, SERVER_MARKER_START, SERVER_MARKER_END, paths)
 }
 
 /// Rewrite the `.git/info/exclude` block for machine-local scripts so it
@@ -645,23 +641,18 @@ pub fn apply_local_script_excludes(workspace: &Path, paths: &[String]) -> Server
             }
         }
     }
-    apply_exclude_block(
-        workspace,
-        LOCAL_MARKER_START,
-        LOCAL_MARKER_END,
-        &keep,
-        false,
-    )
+    apply_exclude_block(workspace, LOCAL_MARKER_START, LOCAL_MARKER_END, &keep)
 }
 
-/// Rewrite one marker-delimited block of `.git/info/exclude`; with
-/// `dedupe`, paths already listed outside the block are left out.
+/// Rewrite one marker-delimited block of `.git/info/exclude`.
+/// Lines outside the block are never changed. A changed block goes to the
+/// end of the file; an up-to-date one stays where it is, unless a negating
+/// `!` line after it could take its effect away.
 fn apply_exclude_block(
     workspace: &Path,
     marker_start: &str,
     marker_end: &str,
     paths: &[String],
-    dedupe: bool,
 ) -> ServerExcludeReport {
     let mut report = ServerExcludeReport::default();
     let repo = match repo_at(workspace) {
@@ -698,43 +689,43 @@ fn apply_exclude_block(
             valid.push(p);
         }
     }
-    let wanted: Vec<String> = valid
-        .iter()
-        .filter(|p| {
-            !dedupe
-                || !outside
-                    .lines()
-                    .any(|l| l.trim() == p.as_str() || l.trim() == anchor(p))
-        })
-        .cloned()
-        .collect();
 
-    report.added = wanted
+    report.added = valid
         .iter()
         .filter(|p| !previous.contains(p))
         .cloned()
         .collect();
     report.removed = previous
         .iter()
-        .filter(|p| !wanted.contains(p))
+        .filter(|p| !valid.contains(p))
         .cloned()
         .collect();
 
+    let mut block = String::new();
+    if !valid.is_empty() {
+        block.push_str(marker_start);
+        block.push('\n');
+        for p in &valid {
+            block.push_str(&anchor(p));
+            block.push('\n');
+        }
+        block.push_str(marker_end);
+        block.push('\n');
+    }
+    let up_to_date = !block.is_empty()
+        && existing.matches(marker_start).count() == 1
+        && existing
+            .split_once(&block)
+            .is_some_and(|(_, after)| !after.lines().any(|l| l.starts_with('!')));
+
     let mut content = outside;
-    if !wanted.is_empty() {
+    if !block.is_empty() {
         if !content.is_empty() && !content.ends_with("\n\n") {
             content.push('\n');
         }
-        content.push_str(marker_start);
-        content.push('\n');
-        for p in &wanted {
-            content.push_str(&anchor(p));
-            content.push('\n');
-        }
-        content.push_str(marker_end);
-        content.push('\n');
+        content.push_str(&block);
     }
-    if content != existing {
+    if !up_to_date && content != existing {
         let written = match exclude_path.parent() {
             Some(parent) => fs::create_dir_all(parent),
             None => Ok(()),
@@ -2615,8 +2606,8 @@ mod tests {
         fs::create_dir_all(dir.join(".git/info")).unwrap();
         fs::write(dir.join(".git/info/exclude"), "# user\n.env.nexus.local\n").unwrap();
 
-        // shadow=ai: agentic paths plus personal files; one already listed
-        // by the user stays outside the block, unsafe entries are refused.
+        // shadow=ai: agentic paths plus personal files; one the user
+        // also lists by hand is written too, unsafe entries are refused.
         let paths: Vec<String> = [
             ".env.nexus.local",
             ".claude/",
@@ -2629,28 +2620,52 @@ mod tests {
         .map(|p| p.to_string())
         .collect();
         let report = apply_server_excludes(&dir, &paths);
-        assert_eq!(report.added, vec![".claude/", "AGENTS.md", "CLAUDE.md"]);
+        let managed = vec![".env.nexus.local", ".claude/", "AGENTS.md", "CLAUDE.md"];
+        assert_eq!(report.added, managed);
         assert!(report.removed.is_empty());
         assert_eq!(report.rejected, vec!["../evil", "!x"]);
         let content = exclude_of(&dir);
         assert!(content.starts_with("# user\n.env.nexus.local\n"));
-        assert_eq!(
-            server_exclude_entries(&dir),
-            vec![".claude/", "AGENTS.md", "CLAUDE.md"]
-        );
-        assert_eq!(content.matches(".env.nexus.local").count(), 1);
+        assert_eq!(server_exclude_entries(&dir), managed);
 
         // Idempotent.
         let again = apply_server_excludes(&dir, &paths);
         assert!(again.added.is_empty() && again.removed.is_empty());
         assert_eq!(exclude_of(&dir), content);
 
-        // shadow=off: the agentic paths leave, the user's lines stay.
+        // shadow=off: the agentic paths leave.
         let off = apply_server_excludes(&dir, &[".env.nexus.local".to_string()]);
         assert_eq!(off.removed, vec![".claude/", "AGENTS.md", "CLAUDE.md"]);
+        assert_eq!(server_exclude_entries(&dir), vec![".env.nexus.local"]);
+
+        // A path the server stops sending leaves the block; the
+        // hand-written line stays.
+        let none = apply_server_excludes(&dir, &[]);
+        assert_eq!(none.removed, vec![".env.nexus.local"]);
         assert_eq!(exclude_of(&dir), "# user\n.env.nexus.local\n");
         assert!(server_exclude_entries(&dir).is_empty());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_up_to_date_block_moves_only_behind_a_negating_line() {
+        let dir = git_repo("block-place");
+        let paths = vec!["CLAUDE.md".to_string()];
+        apply_server_excludes(&dir, &paths);
+        let exclude = dir.join(".git/info/exclude");
+
+        let with_rule = format!("{}later-rule\n", exclude_of(&dir));
+        fs::write(&exclude, &with_rule).unwrap();
+        apply_server_excludes(&dir, &paths);
+        assert_eq!(exclude_of(&dir), with_rule);
+
+        fs::write(&exclude, format!("{with_rule}!CLAUDE.md\n")).unwrap();
+        apply_server_excludes(&dir, &paths);
+        let moved = exclude_of(&dir);
+        assert!(moved.ends_with(&format!("{SERVER_MARKER_END}\n")));
+        assert!(moved.contains("!CLAUDE.md\n"));
+        assert_eq!(git_ignores(&dir, "CLAUDE.md"), Some(true));
         let _ = fs::remove_dir_all(&dir);
     }
 

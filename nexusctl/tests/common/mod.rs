@@ -310,6 +310,8 @@ pub struct Backend {
     pub scripts: Vec<(String, String, bool)>,
     /// Project shadow level (`policy.shadow`); `None` leaves it out.
     pub shadow: Option<&'static str>,
+    /// `af_export.git_exclude`; empty leaves it out.
+    pub git_exclude: Vec<&'static str>,
     /// (fork id, content revision) of the active fork; `None` leaves the
     /// revision out (a backend without the push check), the fork is `fork-1`.
     pub fork: Option<(&'static str, &'static str)>,
@@ -330,6 +332,7 @@ impl Default for Backend {
             devbox_json: None,
             scripts: vec![],
             shadow: None,
+            git_exclude: vec![],
             fork: None,
             start_gate: None,
             git_config: None,
@@ -362,6 +365,9 @@ impl Backend {
                                    "agentic_root": ".nexus", "agent_owner": self.owner});
         if let Some(level) = self.shadow {
             af_export["shadow"] = json!(level);
+        }
+        if !self.git_exclude.is_empty() {
+            af_export["git_exclude"] = json!(self.git_exclude);
         }
         if let Some(gate) = &self.start_gate {
             af_export["start_gate"] = gate.clone();
