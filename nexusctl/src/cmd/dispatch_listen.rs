@@ -480,6 +480,9 @@ pub(crate) fn build_notice(
 /// The notice queue and its delivery records under `<state>/notices`.
 pub(crate) struct Queue {
     dir: PathBuf,
+    /// Records of deliveries that could not be written yet (project id
+    /// first): they still count, so nothing is sent twice.
+    unsaved: std::sync::Mutex<Vec<(String, Delivery)>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -492,34 +495,56 @@ pub(crate) struct Delivery {
 }
 
 fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Vec<T> {
-    fs::read_to_string(path)
+    // Lossy: a record cut inside a character must not hide the others.
+    fs::read(path)
         .map(|body| {
-            body.lines()
+            String::from_utf8_lossy(&body)
+                .lines()
                 .filter_map(|l| serde_json::from_str(l).ok())
                 .collect()
         })
         .unwrap_or_default()
 }
 
-fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
+/// Append `line` (`None`: nothing) and sync the file. A record that an
+/// earlier write left without its line end is ended first, so the next one
+/// starts on its own line.
+fn append_line(path: &Path, line: Option<&str>) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let mut opts = fs::OpenOptions::new();
-    opts.create(true).append(true);
+    opts.create(true).append(true).read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
     let mut f = opts.open(path)?;
-    f.write_all(format!("{line}\n").as_bytes())?;
+    let mut text = String::new();
+    if f.metadata()?.len() > 0 {
+        let mut last = [0u8; 1];
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+        if last != *b"\n" {
+            text.push('\n');
+        }
+    }
+    if let Some(line) = line {
+        text.push_str(line);
+        text.push('\n');
+    }
+    f.write_all(text.as_bytes())?;
     f.sync_data()
 }
 
 impl Queue {
     pub fn new(dir: PathBuf) -> Self {
-        Queue { dir }
+        Queue {
+            dir,
+            unsaved: Default::default(),
+        }
     }
 
     fn notices_path(&self, project: &str) -> PathBuf {
@@ -535,27 +560,51 @@ impl Queue {
     }
 
     /// Append unless a notice with this id is already queued. Returns
-    /// whether it was appended.
+    /// whether it was appended; either way it is on disk afterwards (the
+    /// write that queued it may have failed before the sync).
     pub fn record(&self, n: &Notice) -> std::io::Result<bool> {
+        let path = self.notices_path(&n.project_id);
         if self.notices(&n.project_id).iter().any(|q| q.id == n.id) {
+            append_line(&path, None)?;
             return Ok(false);
         }
-        append_line(
-            &self.notices_path(&n.project_id),
-            &serde_json::to_string(n).map_err(std::io::Error::other)?,
-        )?;
+        let line = serde_json::to_string(n).map_err(std::io::Error::other)?;
+        append_line(&path, Some(&line))?;
         Ok(true)
     }
 
     pub fn deliveries(&self, project: &str) -> Vec<Delivery> {
-        read_jsonl(&self.deliveries_path(project))
+        let mut out: Vec<Delivery> = read_jsonl(&self.deliveries_path(project));
+        let unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
+        out.extend(
+            unsaved
+                .iter()
+                .filter(|(p, _)| p == project)
+                .map(|(_, d)| d.clone()),
+        );
+        out
     }
 
-    pub fn mark(&self, project: &str, d: &Delivery) -> std::io::Result<()> {
-        append_line(
-            &self.deliveries_path(project),
-            &serde_json::to_string(d).map_err(std::io::Error::other)?,
-        )
+    /// Record a delivery. When that fails it is kept in memory for
+    /// [`Queue::save_pending`].
+    pub fn mark(&self, project: &str, d: &Delivery) {
+        self.unsaved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((project.to_string(), d.clone()));
+        // The error is reported by the round, which calls it once more.
+        let _ = self.save_pending();
+    }
+
+    /// Write the delivery records that are still only in memory.
+    pub fn save_pending(&self) -> std::io::Result<()> {
+        let mut unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
+        while let Some((project, d)) = unsaved.first() {
+            let line = serde_json::to_string(d).map_err(std::io::Error::other)?;
+            append_line(&self.deliveries_path(project), Some(&line))?;
+            unsaved.remove(0);
+        }
+        Ok(())
     }
 }
 
@@ -1161,9 +1210,8 @@ pub(crate) async fn run_loop(opts: ListenOptions, env: ListenEnv) -> anyhow::Res
                     state.last_heartbeat_at = Some(rfc3339_now());
                     // Fix the start only once the runner may read: a cursor
                     // taken while blocked could predate the whole history.
-                    let hub_cursor = hb.projects.iter().any(|b| b.cursor.is_some());
-                    let unset = state.cursor.is_none() || (state.cursor == Some(0) && !hub_cursor);
-                    if unset && !active_projects(&bindings).is_empty() {
+                    // A saved 0 is a start too: the feed was empty then.
+                    if state.cursor.is_none() && !active_projects(&bindings).is_empty() {
                         state.cursor = Some(start_cursor(&hb));
                     }
                     for b in &bindings {
@@ -1247,6 +1295,9 @@ pub(crate) async fn run_loop(opts: ListenOptions, env: ListenEnv) -> anyhow::Res
                 &mut pending,
             )
             .await;
+            if let Err(e) = queue.save_pending() {
+                state.last_error = Some(format!("delivery records: {}", e.kind()));
+            }
         }
         state.last_poll_at = Some(rfc3339_now());
         save_state(&state_path, &mut state);
@@ -1536,7 +1587,7 @@ async fn deliver(
                 match adapter.notify_session(s, &n.text, n.quotes_title).await {
                     Ok(()) => {
                         reached = true;
-                        let _ = queue.mark(
+                        queue.mark(
                             pid,
                             &Delivery {
                                 id: n.id.clone(),
@@ -1571,7 +1622,7 @@ async fn deliver(
                         running.len()
                     ));
                 }
-                let _ = queue.mark(
+                queue.mark(
                     pid,
                     &Delivery {
                         id: n.id.clone(),
@@ -1981,8 +2032,7 @@ mod tests {
                 via: "x".into(),
                 at: "t".into(),
             },
-        )
-        .unwrap();
+        );
         assert_eq!(q.deliveries(P).len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2233,6 +2283,66 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn notice(id: i64) -> Notice {
+        Notice {
+            id: notice_id(P, id),
+            project_id: P.into(),
+            dispatch_id: "d".into(),
+            event_id: id,
+            kind: NoticeKind::Incoming,
+            mode: "notify".into(),
+            text: "Nexus: hi".into(),
+            created_at: rfc3339_now(),
+            quotes_title: false,
+        }
+    }
+
+    /// A write that stopped half way costs neither the records before it nor
+    /// the one that is written again after it.
+    #[test]
+    fn test_queue_recovers_from_a_partial_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = Queue::new(dir.path().into());
+        assert!(queue.record(&notice(1)).unwrap());
+        let path = queue.notices_path(P);
+        let mut body = fs::read(&path).unwrap();
+        body.extend(b"{\"id\":\"\xc3");
+        fs::write(&path, &body).unwrap();
+        assert!(queue.record(&notice(2)).unwrap());
+        let ids = |q: &Queue| q.notices(P).iter().map(|n| n.event_id).collect::<Vec<_>>();
+        assert_eq!(ids(&queue), [1, 2]);
+        // Only the line end is missing: the record is complete and counts once.
+        let body = fs::read(&path).unwrap();
+        fs::write(&path, &body[..body.len() - 1]).unwrap();
+        assert!(!queue.record(&notice(2)).unwrap());
+        assert!(queue.record(&notice(3)).unwrap());
+        assert_eq!(ids(&queue), [1, 2, 3]);
+    }
+
+    /// A delivery whose record cannot be written still counts, and the record
+    /// follows once the file can be written.
+    #[test]
+    fn test_unsaved_delivery_counts_and_is_written_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = Queue::new(dir.path().into());
+        let blocker = queue.deliveries_path(P);
+        fs::create_dir(&blocker).unwrap();
+        let d = Delivery {
+            id: "n1".into(),
+            session_id: "s1".into(),
+            via: "desktop".into(),
+            at: rfc3339_now(),
+        };
+        queue.mark(P, &d);
+        assert!(queue.save_pending().is_err());
+        assert_eq!(queue.deliveries(P), std::slice::from_ref(&d));
+        assert!(queue.deliveries("other").is_empty());
+        fs::remove_dir(&blocker).unwrap();
+        queue.save_pending().unwrap();
+        assert_eq!(queue.deliveries(P), std::slice::from_ref(&d));
+        assert_eq!(Queue::new(dir.path().into()).deliveries(P), [d]);
+    }
+
     // -- A local hub stub for the end-to-end cases ---------------------------
 
     #[derive(Default)]
@@ -2480,6 +2590,19 @@ mod tests {
         hub.lock().unwrap().cursor = Some(1); // even a cursor behind replays safely
         run_loop(once(), env()).await.unwrap();
         assert_eq!(queue.notices(P).len(), 1);
+
+        // Stopped on an empty feed before the hub heard of cursor 0: the
+        // first event that arrives meanwhile is not skipped.
+        let mut state = load_state(&state_dir.join("runner.json"));
+        state.cursor = Some(0);
+        save_state(&state_dir.join("runner.json"), &mut state);
+        {
+            let mut h = hub.lock().unwrap();
+            h.cursor = None;
+            h.events = vec![created(3)];
+        }
+        run_loop(once(), env()).await.unwrap();
+        assert_eq!(queue.notices(P).last().unwrap().event_id, 3);
         let _ = fs::remove_dir_all(&dir);
     }
 

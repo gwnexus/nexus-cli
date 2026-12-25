@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **The dispatch manager loses and repeats no notice after a write error.** A half-written queue record no longer damages the next one, a notice counts as queued only once it is on disk, and a delivery whose record cannot be written is not sent again while the manager runs. An event that arrives while the manager is stopped on a still empty feed is not skipped.
+- **An open dispatches pane starts to listen after `nexus dispatch runner register`** without a restart, and shows the manager's state also while Nexus cannot be reached.
+- **Runner commands that run at the same time keep the newest registration.** `revoke` and `titles` no longer remove or undo one that was made meanwhile. An unreadable runner file no longer costs the valid one of an earlier version.
+- **The dispatches pane keeps the Claude Code pane's settings** when its line ends with a comment, and two starts with different layouts no longer share a generated file.
 - **`nexus run --tool` starts the tool it names.** With another tool than the project's, the zellij layout is not used (it would start the project's tool), and OpenCode started directly no longer needs Claude Code.
 - **`--account` wins over a `CLAUDE_CONFIG_DIR` from an env file.** One set in the shell still wins.
 - **GitHub profiles select the right account and server.** After a switch to an account that cannot be verified, `.nexus/gh.env` no longer keeps the previous account. For an Enterprise Server, only the Enterprise token variables are read, so a github.com token is never sent there. A `GH_HOST` for another server is removed when the project uses github.com.
