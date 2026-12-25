@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Building from source needs Rust 1.86.** The documentation said 1.85, but the locked dependencies already needed 1.86. CI now builds with the stated minimum.
+
 ## [0.55.2] - 2026-12-25
 
 ### Added

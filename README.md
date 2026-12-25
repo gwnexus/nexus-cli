@@ -3,7 +3,7 @@
 [![CI](https://github.com/gwnexus/nexus-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/gwnexus/nexus-cli/actions/workflows/ci.yml)
 [![Release](https://github.com/gwnexus/nexus-cli/actions/workflows/release.yml/badge.svg)](https://github.com/gwnexus/nexus-cli/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust 1.86+](https://img.shields.io/badge/rust-1.86%2B-orange.svg)](https://www.rust-lang.org)
 
 CLI for the [Gatewarden Nexus](https://nexus.gatewarden.eu) platform. Provides
 project scaffolding, agent file synchronization, workspace management,
@@ -36,7 +36,7 @@ them.
 cargo install --git https://github.com/gwnexus/nexus-cli.git nexusctl
 ```
 
-Requires Rust >= 1.85.
+Requires Rust >= 1.86.
 
 ### Pin a version
 
