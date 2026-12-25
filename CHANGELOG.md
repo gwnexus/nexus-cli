@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`nexus shadow status` shows exempt patterns.** When the project is exempt from some shadow guard patterns, `nexus shadow status` and `nexus shadow <level>` list their ids, and `nexus pull` keeps them in the cached guard. The checks do not change.
+
 ## [0.55.1] - 2026-12-24
 
 ### Fixed
