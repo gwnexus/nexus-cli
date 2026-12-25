@@ -93,11 +93,23 @@ pub fn run() -> anyhow::Result<()> {
     println!();
 
     // Execute the verified script
-    let status = Command::new("bash").arg(&script_path_str).status()?;
+    let mut installer = Command::new("bash");
+    installer.arg(&script_path_str);
+    if std::env::var_os("NEXUS_BIN_DIR").is_none() {
+        if let Some(dir) = std::env::current_exe()
+            .ok()
+            .as_deref()
+            .and_then(writable_parent)
+        {
+            installer.env("NEXUS_BIN_DIR", dir);
+        }
+    }
+    let status = installer.status();
 
     // Clean up
     let _ = std::fs::remove_dir_all(&tmp_dir);
 
+    let status = status?;
     if status.success() {
         println!(
             "{} Upgrade complete. Run {} to verify.",
@@ -121,9 +133,27 @@ pub fn run() -> anyhow::Result<()> {
             "   Or download a binary directly from: {}",
             style("https://github.com/gwnexus/nexus-cli/releases").dim()
         );
+        anyhow::bail!("the installer failed; the installed version is unchanged or incomplete");
     }
 
     Ok(())
+}
+
+/// The directory of the running binary, so that an upgrade replaces it and not
+/// another copy. `None` when it cannot be written: the installer then uses
+/// its default directory.
+fn writable_parent(exe: &std::path::Path) -> Option<&std::path::Path> {
+    let dir = exe.parent()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a valid, NUL-terminated path.
+        if unsafe { libc::access(path.as_ptr(), libc::W_OK) } != 0 {
+            return None;
+        }
+    }
+    Some(dir)
 }
 
 /// A new, owner-only directory under the system temp dir. `create_dir`
@@ -220,6 +250,16 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&a);
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn test_writable_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(writable_parent(&dir.path().join("nexus")), Some(dir.path()));
+        assert_eq!(
+            writable_parent(std::path::Path::new("/nonexistent/nexus")),
+            None
+        );
     }
 
     #[test]

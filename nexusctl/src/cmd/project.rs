@@ -670,6 +670,9 @@ fn sanitize_runtime_id(input: &str) -> String {
     }
 }
 
+/// 9999-12-31T23:59:59Z, the last time a four-digit year can hold.
+const MAX_EXPIRES: u64 = 253_402_300_799;
+
 /// Parse an `--expires` value into an ISO 8601 UTC timestamp.
 ///
 /// Accepts a relative duration with a `d` (days), `h` (hours), or `w` (weeks)
@@ -684,23 +687,30 @@ fn parse_expires(raw: &str) -> anyhow::Result<String> {
     if value.contains('T') {
         return Ok(value.to_string());
     }
-    let (num_part, unit) = value.split_at(value.len() - 1);
+    // The unit is the last character, which need not be one byte long.
+    let unit_at = value.char_indices().last().map_or(0, |(i, _)| i);
+    let (num_part, unit) = value.split_at(unit_at);
     let n: u64 = num_part.parse().map_err(|_| {
         anyhow::anyhow!(
             "invalid --expires '{}': expected e.g. 30d, 12h, 2w, or an ISO 8601 timestamp",
             raw
         )
     })?;
-    let seconds = match unit {
-        "h" | "H" => n * 3600,
-        "d" | "D" => n * 86400,
-        "w" | "W" => n * 604800,
+    let unit_seconds = match unit {
+        "h" | "H" => 3600,
+        "d" | "D" => 86400,
+        "w" | "W" => 604800,
         other => anyhow::bail!(
             "invalid --expires unit '{}': use h (hours), d (days), or w (weeks)",
             other
         ),
     };
-    Ok(unix_to_rfc3339(now_secs() + seconds))
+    let at = n
+        .checked_mul(unit_seconds)
+        .and_then(|s| s.checked_add(now_secs()))
+        .filter(|at| *at <= MAX_EXPIRES)
+        .ok_or_else(|| anyhow::anyhow!("invalid --expires '{raw}': too far in the future"))?;
+    Ok(unix_to_rfc3339(at))
 }
 
 /// Current wall-clock time in whole seconds since the Unix epoch.
@@ -1071,6 +1081,20 @@ mod tests {
             parse_expires("2027-01-01T00:00:00Z").unwrap(),
             "2027-01-01T00:00:00Z"
         );
+    }
+
+    #[test]
+    fn test_parse_expires_rejects_what_it_cannot_represent() {
+        for raw in [
+            "30\u{fc}",
+            "\u{fc}",
+            "d",
+            "18446744073709551615w",
+            "18446744073709551615h",
+            "9999999999999d",
+        ] {
+            assert!(parse_expires(raw).is_err(), "{raw}");
+        }
     }
 
     #[test]
