@@ -252,10 +252,20 @@ pub fn sync_gh_env(
             remove_ours(&path)?;
             Ok(not_written(&reason))
         }
-        GhEnvAction::Keep(reason) => Ok(GhEnvReport {
-            written: existing.is_some(),
-            reason: Some(reason),
-        }),
+        // Only this account's file: one of a previous account would keep
+        // selecting that account.
+        GhEnvAction::Keep(reason)
+            if existing.as_deref() == Some(render_gh_env(profile_dir, host).as_str()) =>
+        {
+            Ok(GhEnvReport {
+                written: true,
+                reason: Some(reason),
+            })
+        }
+        GhEnvAction::Keep(reason) => {
+            remove_ours(&path)?;
+            Ok(not_written(&reason))
+        }
     }
 }
 
@@ -1155,7 +1165,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sync_gh_env_keeps_when_unverified_and_detects_stale() {
+    fn test_sync_gh_env_unverified_keeps_only_the_same_account() {
         let ws = tempfile::tempdir().unwrap();
         let old = Path::new("/abs/gh-profiles/old");
         sync_gh_env(
@@ -1168,11 +1178,17 @@ mod tests {
             gh_env_file_state(ws.path(), new, "github.com"),
             GhEnvFile::Stale
         );
-        let report = sync_gh_env(ws.path(), Some((new, "github.com", &Login::Unverified))).unwrap();
+        let report = sync_gh_env(ws.path(), Some((old, "github.com", &Login::Unverified))).unwrap();
         assert!(report.written);
         assert_eq!(
             gh_env_file_state(ws.path(), old, "github.com"),
             GhEnvFile::Current
+        );
+        let report = sync_gh_env(ws.path(), Some((new, "github.com", &Login::Unverified))).unwrap();
+        assert!(!report.written);
+        assert_eq!(
+            gh_env_file_state(ws.path(), new, "github.com"),
+            GhEnvFile::Missing
         );
     }
 
