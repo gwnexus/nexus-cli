@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **The env allow-list is enforced.** `nexus run` no longer exports a variable from `.nexus/env` or `.env.nexus.local` that is not on the allow-list; 0.55 only warned. Before the upgrade, `nexus status` lists the names this affects. Add what your agents need to `[env] allow` in an untracked `.nexus/config.toml`, for example `allow = ["MY_TOKEN", "MYAPP_*"]`. A variable set in the shell is not filtered.
+
 ### Fixed
 - **`nexus run`: the countdown leaves the keyboard to the tool.** After the countdown the CLI kept reading input and could swallow the first key pressed in the started tool.
 - **`nexus run`: the plugin check looks at what the tool really gets.** A required variable that Nexus supplies for this start no longer counts as missing because the last `nexus pull` did not write it, and one the start leaves out no longer counts as set.

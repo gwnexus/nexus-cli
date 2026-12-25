@@ -107,6 +107,52 @@ fn an_unanswered_headroom_request_does_not_stop_the_start() {
     assert!(!ws.home.join("started").exists(), "{}", out.all());
 }
 
+/// What the started tool sees of the env files: only allowed names, whatever
+/// the checks do; the rest is named in one warning, never with a value.
+#[test]
+fn the_tool_gets_only_allowed_variables() {
+    let (api, ws, path) = workspace();
+    let claude = ws.home.join("bin/claude");
+    let script = std::fs::read_to_string(&claude).unwrap();
+    std::fs::write(&claude, format!("{script}env > \"$HOME/env\"\n")).unwrap();
+    let config = ws.read(".nexus/config.toml");
+    ws.write(
+        ".nexus/config.toml",
+        &format!("{config}\n[env]\nallow = [\"MYAPP_*\", \"NODE_OPTIONS\"]\n"),
+    );
+    ws.write(".nexus/env", "PLATFORM_SECRET=value-a\nHEADROOM_DEBUG=1\n");
+    ws.write(
+        ".env.nexus.local",
+        "FOO_SECRET=value-b\nMYAPP_KEY=value-c\nNODE_OPTIONS=value-d\nSHELL_TOKEN=value-e\n",
+    );
+    for flag in ["--force", "--skip-checks"] {
+        let out = ws.nexus_env(
+            &api,
+            &["run", "--tool", "claude", flag],
+            &[
+                ("NEXUS_PRIVATE_TOKEN", "test-token"),
+                ("PATH", &path),
+                ("SHELL_TOKEN", "from-shell"),
+            ],
+        );
+        out.assert_ok()
+            .assert_contains("not exported to the agent: FOO_SECRET, PLATFORM_SECRET.");
+        let env = std::fs::read_to_string(ws.home.join("env")).unwrap();
+        for line in [
+            "HEADROOM_DEBUG=1",
+            "MYAPP_KEY=value-c",
+            "SHELL_TOKEN=from-shell",
+        ] {
+            assert!(env.lines().any(|l| l == line), "{flag}: {line} missing");
+        }
+        for name in ["FOO_SECRET", "PLATFORM_SECRET", "NODE_OPTIONS"] {
+            assert!(!env.contains(name), "{flag}: {name} reached the tool");
+        }
+        assert!(!out.all().contains("value-"), "{}", out.all());
+        std::fs::remove_file(ws.home.join("env")).unwrap();
+    }
+}
+
 /// Input that arrives after the countdown belongs to the tool.
 #[test]
 fn the_countdown_leaves_later_input_to_the_tool() {

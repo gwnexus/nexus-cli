@@ -28,7 +28,7 @@ use nexus_core::auth::{mask_token, resolve_token};
 use nexus_core::config;
 
 use super::enc_env;
-use super::env_filter::{self, EnvFilter, Verdict};
+use super::env_filter::{EnvFilter, Verdict};
 use super::git;
 use super::preflight::{cmd_version, print_check, CheckResult};
 
@@ -593,9 +593,9 @@ pub async fn run(
             skipped.push(key.clone());
         } else {
             let from_user = secrets_map.get(key) == Some(value);
-            let (source, mode, verdict) = if encrypted && secrets_map.contains_key(key) {
+            let (source, verdict) = if encrypted && secrets_map.contains_key(key) {
                 let verdict = enc_env::verdict(&filter, key, value);
-                (enc_env::FILE, enc_env::MODE, verdict)
+                (enc_env::FILE, verdict)
             } else {
                 let source = if from_user {
                     ".env.nexus.local"
@@ -603,7 +603,7 @@ pub async fn run(
                     ".nexus/env"
                 };
                 let verdict = filter.verdict(key, value, from_user);
-                (source, env_filter::MODE, verdict)
+                (source, verdict)
             };
             match verdict {
                 Verdict::Refused(reason) => eprintln!(
@@ -615,7 +615,7 @@ pub async fn run(
                 Verdict::NotAllowed => not_allowed.push(key),
                 Verdict::Allowed => {}
             }
-            if verdict.exported(mode) {
+            if verdict.exported() {
                 to_inject.push((key.clone(), value.clone(), source));
             }
         }
@@ -665,10 +665,8 @@ pub async fn run(
         }
     }
     let env_report = filter.report(not_allowed);
-    report
-        .extra
-        .insert("env_filter".into(), env_report.json(env_filter::MODE));
-    if let Some(row) = env_report.check(env_filter::MODE) {
+    report.extra.insert("env_filter".into(), env_report.json());
+    if let Some(row) = env_report.check() {
         print_check("Env allow-list", &row);
     }
 

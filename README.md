@@ -226,10 +226,9 @@ allow = ["MY_TOKEN", "MYAPP_*"]
 ```
 
 The list counts only while git does not track that file, and it never allows
-a variable from the refused group above. In this version a variable outside
-the allow-list is still exported, and `nexus run` prints one warning with the
-names (never values); the next minor release stops exporting it. A variable
-already set in the shell is not filtered. Older CLI versions drop the `[env]`
+a variable from the refused group above. A variable outside the allow-list is
+not exported, and `nexus run` prints one warning with the names (never
+values); `nexus status` shows them without a start. A variable already set in the shell is not filtered. Older CLI versions drop the `[env]`
 section when they rewrite `.nexus/config.toml`, so upgrade first.
 
 `.env.nexus.local` therefore holds the **nexus layer only**: what the Nexus
@@ -271,7 +270,7 @@ counts. For a project set to `sops`:
   `.env.nexus.local` is never used instead.
 - Everyone who can push can write this file, so it is trusted like
   `.nexus/env`: the refused variables apply, a variable outside the
-  allow-list is not exported (already in this version), and
+  allow-list is not exported, and
   `ANTHROPIC_*`, `*_BASE_URL`, `NEXUS_TRUSTED_SENTRY_HOSTS` and
   `NEXUS_PROJECT_TOKEN` are not taken from it. A file whose sops metadata
   names another key source than age (KMS, Vault, PGP) is refused before
@@ -796,7 +795,7 @@ without an answer), `decision` (`start`, `refuse` or `unknown`), `checks`
 (each with `id`, `status` `pass`/`warn`/`fail` and `message`), `exit_code`,
 and `error` when the command ended early (an early error still prints one
 object). `run --dry-run` adds `tool`. `run --dry-run` and `status` add
-`env_filter`: `mode` (`warn` or `enforce`), `not_allowed` (names of env-file
+`env_filter`: `mode` (`enforce`; `warn` in 0.55, which still exported them), `not_allowed` (names of env-file
 variables outside the allow-list) and `not_allowed_unnamed` (how many more
 have an unusual name, which is not shown because it may be part of a value);
 `null` or absent when the command ended before the env files were read. With

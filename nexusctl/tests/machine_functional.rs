@@ -328,7 +328,7 @@ fn env_files_outside_the_allow_list_are_reported_by_name() {
         let out = ws.nexus(&api, args);
         assert_eq!(out.code, Some(0), "{}", out.stderr);
         let v = object(&out);
-        assert_eq!(v["env_filter"]["mode"], "warn");
+        assert_eq!(v["env_filter"]["mode"], "enforce");
         assert_eq!(v["env_filter"]["not_allowed"], json!(["FOO_SECRET"]));
         let row = v["checks"]
             .as_array()

@@ -13,7 +13,7 @@ use nexus_core::config;
 use nexus_core::hash::sha256_hex;
 
 use super::enc_env;
-use super::env_filter::{self, EnvFilter};
+use super::env_filter::EnvFilter;
 use super::machine::{
     exit_code, exit_error, Decision, JsonOut, Report, EXIT_NOT_LINKED, EXIT_UNEXPECTED,
     EXIT_UNREACHABLE,
@@ -154,10 +154,8 @@ pub async fn status(api_url: &str, api_url_source: &str, json: bool) -> anyhow::
     let env_filter = EnvFilter::load(&workspace);
     let secrets = enc_env::Setting::parse(state.export.env_secrets.as_deref());
     let env_report = env_filter.inspect(&workspace, &state.export.plugin_env, secrets.encrypted());
-    report
-        .extra
-        .insert("env_filter".into(), env_report.json(env_filter::MODE));
-    if let Some(row) = env_report.check(env_filter::MODE) {
+    report.extra.insert("env_filter".into(), env_report.json());
+    if let Some(row) = env_report.check() {
         report.check("env-allow-list", &row);
     }
     let encrypted_env = match enc_env::inspect(&workspace, secrets) {

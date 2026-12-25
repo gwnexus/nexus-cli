@@ -34,18 +34,6 @@ const DEFAULT_ALLOW: &[&str] = &[
 /// platform are refused before this list is asked.
 const DEFAULT_ALLOW_PREFIXES: &[&str] = &["HEADROOM_", "NEXUS_", "ANTHROPIC_", "CLAUDE_CODE_"];
 
-/// What happens to a variable that is not on the allow-list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mode {
-    /// Exported, with a warning that names it.
-    Warn,
-    /// Not exported, with the same warning.
-    Enforce,
-}
-
-/// The mode of this version. The transition is one release in `Warn`.
-pub(crate) const MODE: Mode = Mode::Warn;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {
     Allowed,
@@ -55,12 +43,8 @@ pub(crate) enum Verdict {
 }
 
 impl Verdict {
-    pub fn exported(self, mode: Mode) -> bool {
-        match self {
-            Verdict::Allowed => true,
-            Verdict::NotAllowed => mode == Mode::Warn,
-            Verdict::Refused(_) => false,
-        }
+    pub fn exported(self) -> bool {
+        self == Verdict::Allowed
     }
 }
 
@@ -221,29 +205,26 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    /// The `env_filter` field of the JSON output.
-    pub fn json(&self, mode: Mode) -> serde_json::Value {
+    /// The `env_filter` field of the JSON output. `mode` was `warn` in the
+    /// versions that still exported these variables.
+    pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
-            "mode": match mode { Mode::Warn => "warn", Mode::Enforce => "enforce" },
+            "mode": "enforce",
             "not_allowed": self.names,
             "not_allowed_unnamed": self.other,
         })
     }
 
     /// One warning for the whole run, or `None` with nothing to say.
-    pub fn check(&self, mode: Mode) -> Option<CheckResult> {
+    pub fn check(&self) -> Option<CheckResult> {
         let mut parts = Vec::new();
         if !self.names.is_empty() || self.other > 0 {
             let mut what = self.names.clone();
             if self.other > 0 {
                 what.push(format!("{} with an unusual name (not shown)", self.other));
             }
-            let state = match mode {
-                Mode::Warn => "still exported, but the next minor release stops exporting them",
-                Mode::Enforce => "not exported to the agent",
-            };
             parts.push(format!(
-                "not on the allow-list, {state}: {}. Allow a name with [env] allow = [\"NAME\"] \
+                "not on the allow-list, not exported to the agent: {}. Allow a name with [env] allow = [\"NAME\"] \
                  in .nexus/config.toml, or move it to the env file of its own layer",
                 what.join(", ")
             ));
@@ -273,15 +254,14 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_key_is_exported_only_in_warn_mode() {
+    fn test_unknown_key_is_not_exported() {
         let v = filter(&[]).verdict("FOO_SECRET", "x", true);
         assert_eq!(v, Verdict::NotAllowed);
-        assert!(v.exported(Mode::Warn));
-        assert!(!v.exported(Mode::Enforce));
+        assert!(!v.exported());
     }
 
     #[test]
-    fn test_default_names_are_exported_when_enforced() {
+    fn test_default_names_are_exported() {
         let f = filter(&[]);
         for key in [
             "HEADROOM_MODE",
@@ -291,11 +271,11 @@ mod tests {
             "OPENAI_BASE_URL",
             "CLAUDE_CODE_OAUTH_TOKEN",
         ] {
-            assert!(f.verdict(key, "x", true).exported(Mode::Enforce), "{key}");
+            assert!(f.verdict(key, "x", true).exported(), "{key}");
         }
         // Model endpoints only from the operator's own file.
         for key in ["ANTHROPIC_API_KEY", "OPENAI_BASE_URL"] {
-            assert!(!f.verdict(key, "x", false).exported(Mode::Warn), "{key}");
+            assert!(!f.verdict(key, "x", false).exported(), "{key}");
         }
         for key in ["SENTRY_AUTH_TOKEN_PAT_RO", "OPENAI_API_KEY", "MY_NEXUS_X"] {
             assert_eq!(f.verdict(key, "x", true), Verdict::NotAllowed, "{key}");
@@ -303,10 +283,10 @@ mod tests {
     }
 
     #[test]
-    fn test_listed_names_and_prefixes_are_exported_when_enforced() {
+    fn test_listed_names_and_prefixes_are_exported() {
         let f = filter(&["SENTRY_AUTH_TOKEN_PAT_RO", "MYAPP_*"]);
         for key in ["SENTRY_AUTH_TOKEN_PAT_RO", "MYAPP_A", "MYAPP_B_C"] {
-            assert!(f.verdict(key, "x", true).exported(Mode::Enforce), "{key}");
+            assert!(f.verdict(key, "x", true).exported(), "{key}");
         }
         for key in ["SENTRY_AUTH_TOKEN_PAT_RO2", "MYAPPX", "myapp_a"] {
             assert_eq!(f.verdict(key, "x", true), Verdict::NotAllowed, "{key}");
@@ -324,7 +304,7 @@ mod tests {
         ] {
             let v = f.verdict(key, "x", true);
             assert!(matches!(v, Verdict::Refused(_)), "{key}");
-            assert!(!v.exported(Mode::Warn), "{key}");
+            assert!(!v.exported(), "{key}");
         }
     }
 
@@ -343,7 +323,7 @@ mod tests {
         ]);
         assert_eq!(f.allow, ["OK_*", "OK"]);
         assert_eq!(f.verdict("FOO", "x", true), Verdict::NotAllowed);
-        let check = f.report([]).check(MODE).unwrap();
+        let check = f.report([]).check().unwrap();
         assert!(check.message().contains("7 entries"));
         assert!(!check.message().contains("sk-secret"));
     }
@@ -351,17 +331,15 @@ mod tests {
     #[test]
     fn test_report_lists_names_and_hides_what_may_be_a_value() {
         let r = filter(&[]).report(["B_KEY", "A_KEY", "abcAbcAbc", "x y"]);
-        for mode in [Mode::Warn, Mode::Enforce] {
-            let check = r.check(mode).unwrap();
-            assert!(check.is_warn());
-            assert!(check.message().contains("A_KEY, B_KEY, 2 with"));
-            assert!(check.message().contains("[env] allow"));
-            assert!(!check.message().contains("abcAbcAbc"));
-        }
-        let json = r.json(Mode::Warn);
-        assert_eq!(json["mode"], "warn");
+        let check = r.check().unwrap();
+        assert!(check.is_warn());
+        assert!(check.message().contains("A_KEY, B_KEY, 2 with"));
+        assert!(check.message().contains("[env] allow"));
+        assert!(!check.message().contains("abcAbcAbc"));
+        let json = r.json();
+        assert_eq!(json["mode"], "enforce");
         assert_eq!(json["not_allowed"], serde_json::json!(["A_KEY", "B_KEY"]));
         assert_eq!(json["not_allowed_unnamed"], 2);
-        assert!(filter(&["A"]).report([]).check(MODE).is_none());
+        assert!(filter(&["A"]).report([]).check().is_none());
     }
 }
