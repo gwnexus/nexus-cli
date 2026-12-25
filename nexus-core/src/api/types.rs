@@ -539,6 +539,10 @@ pub struct ShadowGuard {
     pub excluded_paths: Vec<String>,
     #[serde(default)]
     pub patterns: Vec<ShadowPattern>,
+    /// Pattern ids the project is exempt from. Informational: the server
+    /// already leaves them out of `patterns`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_patterns: Option<Vec<String>>,
 }
 
 /// One content rule: a portable regex (RE2 subset), applied only in the

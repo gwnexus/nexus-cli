@@ -1367,6 +1367,9 @@ pub fn state_lines(
             (false, false) => "switched off for this project",
         }
     ));
+    if let Some(ids) = g.allowed_patterns.as_deref().filter(|ids| !ids.is_empty()) {
+        lines.push(format!("Allowed patterns: {}", ids.join(", ")));
+    }
     lines.push(
         "Note:             switching shadow on does not clean content that is already committed."
             .to_string(),
@@ -1411,6 +1414,7 @@ mod tests {
             commit_msg_hook: true,
             excluded_paths: vec![".claude/".into(), ".nexus/".into(), "AGENTS.md".into()],
             patterns,
+            allowed_patterns: None,
         }
     }
 
@@ -2280,6 +2284,29 @@ mod tests {
         assert!(g.commit_msg_hook, "defaults to true");
         assert_eq!(g.patterns[0].scopes.len(), 2);
         assert_eq!(compile(&g, SCOPE_FILES).len(), 1);
+    }
+
+    /// The exempt pattern ids survive the cache file and are shown; a
+    /// backend that sends none (or `null`) changes neither.
+    #[test]
+    fn test_allowed_patterns_are_kept_and_shown() {
+        let parse = |json: &str| serde_json::from_str::<ShadowGuard>(json).unwrap();
+        let g = parse(r#"{"level":"nexus","allowed_patterns":["ai-tool-name","nexus-adr"]}"#);
+        let cached = serde_json::to_string_pretty(&g).unwrap();
+        assert_eq!(parse(&cached), g);
+        assert!(cached.contains("ai-tool-name"));
+        let lines = state_lines("nexus", Some(&g), true, None);
+        assert!(lines.contains(&"Allowed patterns: ai-tool-name, nexus-adr".to_string()));
+
+        for json in [
+            r#"{"level":"nexus"}"#,
+            r#"{"level":"nexus","allowed_patterns":null}"#,
+        ] {
+            let g = parse(json);
+            assert!(!serde_json::to_string(&g).unwrap().contains("allowed"));
+            let lines = state_lines("nexus", Some(&g), true, None);
+            assert!(!lines.iter().any(|l| l.starts_with("Allowed")));
+        }
     }
 
     /// The rules a shadowed project receives today (level nexus): every
