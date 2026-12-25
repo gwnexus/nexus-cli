@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`nexus run --tool` starts the tool it names.** With another tool than the project's, the zellij layout is not used (it would start the project's tool), and OpenCode started directly no longer needs Claude Code.
+- **`--account` wins over a `CLAUDE_CONFIG_DIR` from an env file.** One set in the shell still wins.
+- **GitHub profiles select the right account and server.** After a switch to an account that cannot be verified, `.nexus/gh.env` no longer keeps the previous account. For an Enterprise Server, only the Enterprise token variables are read, so a github.com token is never sent there. A `GH_HOST` for another server is removed when the project uses github.com.
+
 ## [0.55.3] - 2026-12-25
 
 ### Changed
