@@ -105,6 +105,17 @@ check_github_auth() {
   fi
 }
 
+# ── put the binary in place ───────────────────────────────────────
+place_binary() {
+  # Onto a directory, mv would put the file inside it and succeed.
+  [ ! -d "${BIN_DIR}/${BINARY_NAME}" ] \
+    && chmod +x "$1" && mv "$1" "${BIN_DIR}/${BINARY_NAME}" \
+    || die "Cannot write ${BIN_DIR}/${BINARY_NAME}; nothing was installed"
+}
+
+# Tag of the release that was looked up; a source build uses the same one.
+RELEASE_TAG=""
+
 # ── try binary download (GitHub Releases) ─────────────────────────
 try_binary_download() {
   local version="${NEXUS_VERSION:-latest}"
@@ -138,6 +149,9 @@ try_binary_download() {
 
   release_json="$(cat "$release_file")"
   rm -f "$release_file"
+  RELEASE_TAG="$(echo "$release_json" \
+    | python3 -c "import sys,json; print(json.load(sys.stdin).get('tag_name',''))")" \
+    || die "Cannot read the release metadata (python3 is required)"
 
   # Expected asset name: nexus-<target>.tar.gz  (matches release.yml)
   local asset_name="nexus-${TARGET}.tar.gz"
@@ -246,13 +260,8 @@ for a in assets:
     return 1
   fi
 
-  mv "$extracted_binary" "${BIN_DIR}/${BINARY_NAME}"
-  chmod +x "${BIN_DIR}/${BINARY_NAME}"
-
-  local release_tag
-  release_tag="$(echo "$release_json" | python3 -c "import sys,json; print(json.load(sys.stdin).get('tag_name','?'))" 2>/dev/null || echo "?")"
-
-  ok "Installed ${BINARY_NAME} ${release_tag} -> ${BIN_DIR}/${BINARY_NAME}"
+  place_binary "$extracted_binary"
+  ok "Installed ${BINARY_NAME} ${RELEASE_TAG:-?} -> ${BIN_DIR}/${BINARY_NAME}"
   return 0
 }
 
@@ -268,52 +277,48 @@ build_from_source() {
   rust_ver="$(rustc --version | awk '{print $2}')"
   major="$(echo "$rust_ver" | cut -d. -f1)"
   minor="$(echo "$rust_ver" | cut -d. -f2)"
-  if [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 85 ]; }; then
-    die "Rust >= 1.85 required (found ${rust_ver}). Run: rustup update stable"
+  if [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 86 ]; }; then
+    die "Rust >= 1.86 required (found ${rust_ver}). Run: rustup update stable"
   fi
 
   info "Building from source with cargo (Rust ${rust_ver})..."
 
   # Public repository: no token in the URL (cargo may print it).
   local repo_url="https://github.com/${REPO}.git"
-  local version="${NEXUS_VERSION:-}"
-  local version_args=()
-  if [ -n "$version" ] && [ "$version" != "latest" ]; then
-    version_args=(--tag "$version")
-  fi
+  local version="${NEXUS_VERSION:-latest}"
+  [ "$version" = "latest" ] && version="$RELEASE_TAG"
+
+  # cargo writes to <root>/bin; the binary then goes to the chosen directory.
+  local build_root
+  build_root="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$build_root'" EXIT
+  set -- --git "$repo_url" --root "$build_root"
+  [ -n "$version" ] && set -- "$@" --tag "$version"
 
   # RUSTFLAGS="" avoids nix/devbox linker issues on macOS
-  RUSTFLAGS="" cargo install \
-    --git "$repo_url" \
-    "${version_args[@]}" \
-    nexusctl \
-    --locked 2>&1 || {
-      warn "Retrying without --locked..."
-      RUSTFLAGS="" cargo install \
-        --git "$repo_url" \
-        "${version_args[@]}" \
-        nexusctl 2>&1
-    }
+  RUSTFLAGS="" cargo install "$@" nexusctl --locked 2>&1 || {
+    warn "Retrying without --locked..."
+    RUSTFLAGS="" cargo install "$@" nexusctl 2>&1
+  }
 
-  ok "Built and installed from source"
+  place_binary "${build_root}/bin/${BINARY_NAME}"
+  ok "Built from source (${version:-default branch}) -> ${BIN_DIR}/${BINARY_NAME}"
 }
 
 # ── verify ────────────────────────────────────────────────────────
 verify_install() {
-  if command -v "$BINARY_NAME" &>/dev/null; then
-    local ver
-    ver="$("$BINARY_NAME" --version 2>/dev/null || echo "unknown")"
-    ok "${ver}"
-  elif [ -x "${BIN_DIR}/${BINARY_NAME}" ]; then
-    local ver
-    ver="$("${BIN_DIR}/${BINARY_NAME}" --version 2>/dev/null || echo "unknown")"
-    ok "${ver}"
+  local bin="${BIN_DIR}/${BINARY_NAME}" found
+  [ -x "$bin" ] || die "Installation failed -- '${bin}' not found"
+  ok "$("$bin" --version 2>/dev/null || echo "unknown")"
+  found="$(command -v "$BINARY_NAME" || true)"
+  if [ -z "$found" ]; then
     warn "${BIN_DIR} is not in your PATH. Add it:"
     echo ""
     echo "  export PATH=\"${BIN_DIR}:\$PATH\""
     echo ""
-  else
-    die "Installation failed -- '${BINARY_NAME}' binary not found"
+  elif ! [ "$found" -ef "$bin" ]; then
+    warn "Another ${BINARY_NAME} comes first in your PATH: ${found}"
   fi
 }
 

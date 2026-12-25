@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **The installer builds the right version into the right place.** When a release has no binary for the platform, the source build uses the tag of that release and installs into the chosen directory; before, it built the default branch into cargo's own directory. It also stops when the binary cannot be written, checks for Rust 1.86, and says when another `nexus` comes first on `PATH`.
+- **`nexus upgrade` replaces the running binary** when its directory is writable, and exits non-zero when the installer fails.
+- **`nexus project` rejects an unusable `--expires`** instead of crashing on a non-ASCII unit or a number that is too large.
+
 ## [0.55.3] - 2026-12-25
 
 ### Changed
