@@ -9,6 +9,7 @@ use nexus_core::auth::resolve_token;
 use nexus_core::config;
 use std::fs;
 use std::path::Path;
+use yaml_rust2::{Yaml, YamlLoader};
 
 /// List actors assigned to the project.
 pub async fn list(api_url: &str, cli_project_id: Option<&str>) -> anyhow::Result<()> {
@@ -160,17 +161,17 @@ pub fn normalize(path: &str) -> anyhow::Result<()> {
 
     // Rebuild normalized markdown
     let mut normalized = String::from("---\n");
-    normalized.push_str(&format!("slug: {}\n", slug));
-    normalized.push_str(&format!("name: {}\n", name));
-    normalized.push_str(&format!("role: {}\n", role));
+    normalized.push_str(&format!("slug: {}\n", yaml_scalar(&slug)));
+    normalized.push_str(&format!("name: {}\n", yaml_scalar(&name)));
+    normalized.push_str(&format!("role: {}\n", yaml_scalar(&role)));
     if let Some(ref desc) = description {
-        normalized.push_str(&format!("description: {}\n", desc));
+        normalized.push_str(&format!("description: {}\n", yaml_scalar(desc)));
     }
     if let Some(ref profile) = model_profile {
-        normalized.push_str(&format!("model_profile: {}\n", profile));
+        normalized.push_str(&format!("model_profile: {}\n", yaml_scalar(profile)));
     }
     if let Some(ref route) = route_alias {
-        normalized.push_str(&format!("route_alias: {}\n", route));
+        normalized.push_str(&format!("route_alias: {}\n", yaml_scalar(route)));
     }
     normalized.push_str("source: nexus-platform\n");
     normalized.push_str("---\n\n");
@@ -592,6 +593,26 @@ pub async fn avatar_reset(
 // Frontmatter parser (simple YAML key: value from --- delimited block)
 // ---------------------------------------------------------------------------
 
+/// The text of a frontmatter value: a quoted scalar without its quotes and
+/// escapes, anything else as written.
+fn scalar_text(raw: &str) -> String {
+    if raw.starts_with(['"', '\'']) {
+        if let Ok([Yaml::String(text)]) = YamlLoader::load_from_str(raw).as_deref() {
+            return text.clone();
+        }
+    }
+    raw.to_string()
+}
+
+/// `value` as a YAML scalar: plain when YAML reads it back as the same text,
+/// double-quoted otherwise.
+fn yaml_scalar(value: &str) -> String {
+    match YamlLoader::load_from_str(value).as_deref() {
+        Ok([Yaml::String(text)]) if text == value => value.to_string(),
+        _ => super::claude_render::yaml_escape(value),
+    }
+}
+
 /// Parse YAML frontmatter from a Markdown file.
 ///
 /// Returns a map of key-value pairs and the remaining body text. Nested keys
@@ -615,7 +636,11 @@ fn parse_frontmatter(content: &str) -> (std::collections::HashMap<String, String
     };
 
     let frontmatter_block = &after_first[..end];
-    let body_start = after_first[end + 4..].trim_start_matches(['\r', '\n', '-']);
+    // The rest of the closing line, then empty lines; a leading list marker
+    // belongs to the body.
+    let body_start = after_first[end + 4..]
+        .trim_start_matches('-')
+        .trim_start_matches(['\r', '\n']);
 
     // (indent, key) of the enclosing mappings.
     let mut parents: Vec<(usize, String)> = Vec::new();
@@ -643,7 +668,7 @@ fn parse_frontmatter(content: &str) -> (std::collections::HashMap<String, String
             if value.is_empty() {
                 parents.push((indent, key.to_string()));
             } else {
-                map.insert(path, value.to_string());
+                map.insert(path, scalar_text(value));
             }
         }
     }
@@ -913,6 +938,40 @@ mod tests {
         let (fm, _) = parse_frontmatter(content);
         assert_eq!(fm.get("name").unwrap(), "Flat");
         assert_eq!(fm.get("role").unwrap(), "dev");
+    }
+
+    #[test]
+    fn test_parse_frontmatter_decodes_quoted_values() {
+        let content = "---\nslug: \"coder\"\nname: 'It''s: me'\ndescription: \"a \\\"b\\\" \\u00fc\"\nrole: \"open\n---\n\n- first\n- second\n";
+        let (fm, body) = parse_frontmatter(content);
+        assert_eq!(fm.get("slug").unwrap(), "coder");
+        assert_eq!(fm.get("name").unwrap(), "It's: me");
+        assert_eq!(fm.get("description").unwrap(), "a \"b\" \u{fc}");
+        // Not a valid scalar: as written.
+        assert_eq!(fm.get("role").unwrap(), "\"open");
+        assert_eq!(body, "- first\n- second\n");
+    }
+
+    #[test]
+    fn test_normalize_keeps_values_and_body_when_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("coder.md");
+        let source = "---\nslug: coder\nname: \"Lead: Backend\"\nrole: dev\ndescription: 'He said \"no\" # twice'\n---\n- first\n";
+        fs::write(&file, source).unwrap();
+        let path = file.to_str().unwrap();
+        normalize(path).unwrap();
+        let once = fs::read_to_string(&file).unwrap();
+        assert!(
+            once.contains("slug: coder\n") && once.ends_with("---\n\n- first\n"),
+            "{once}"
+        );
+        let (before, _) = parse_frontmatter(source);
+        let (after, _) = parse_frontmatter(&once);
+        for key in ["slug", "name", "role", "description"] {
+            assert_eq!(before.get(key), after.get(key));
+        }
+        normalize(path).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), once);
     }
 
     // -- normalize tests --

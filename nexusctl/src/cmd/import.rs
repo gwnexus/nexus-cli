@@ -350,9 +350,10 @@ pub fn extract_directives(file_key: &str, body: &str) -> Vec<ImportDirective> {
                 continue;
             }
 
-            // Truncate long directives
+            // Truncate long directives, never inside a character.
             let title = if text.len() > 200 {
-                format!("{}...", &text[..197])
+                let cut = (0..=197).rev().find(|i| text.is_char_boundary(*i));
+                format!("{}...", &text[..cut.unwrap_or(0)])
             } else {
                 text.clone()
             };
@@ -688,6 +689,19 @@ Some text about architecture.
         assert_eq!(directives[1].priority, "high"); // "never"
         assert_eq!(directives[2].category, "general");
         assert_eq!(directives[2].priority, "low");
+    }
+
+    #[test]
+    fn test_extract_directives_cuts_long_titles_between_characters() {
+        // The byte where the title is cut lies inside a two-byte character.
+        for lead in ["", "x"] {
+            let text = format!("{lead}{}", "\u{fc}".repeat(150));
+            let found = extract_directives("AGENTS.md", &format!("## Rules\n\n- {text}\n"));
+            assert_eq!(found.len(), 1);
+            let title = found[0].title.strip_suffix("...").unwrap();
+            assert!(text.starts_with(title) && title.len() >= 196, "{title}");
+            assert_eq!(found[0].body.as_deref(), Some(text.as_str()));
+        }
     }
 
     #[test]
