@@ -1042,6 +1042,22 @@ pub(crate) fn layout_with_tab(layout: &str, tab: &str) -> Option<String> {
     ))
 }
 
+/// Write a generated layout to `dir`. The name holds a hash of the content,
+/// so two starts with different layouts never share a file.
+pub(crate) fn write_layout(
+    dir: &Path,
+    workspace: &Path,
+    kdl: &str,
+    suffix: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let ws = nexus_core::hash::sha256_hex(&workspace.display().to_string());
+    let content = nexus_core::hash::sha256_hex(kdl);
+    let path = dir.join(format!("{}-{}{suffix}.kdl", &ws[..16], &content[..12]));
+    fs::create_dir_all(dir)?;
+    nexus_core::fsutil::write_private_atomic(&path, kdl.as_bytes())?;
+    Ok(path)
+}
+
 /// `nexus run --actor-panes`: point the zellij `--layout` argument at a
 /// copy of the layout with an `actors` tab. Returns a status line.
 pub(crate) fn apply_actor_panes(
@@ -1073,10 +1089,7 @@ pub(crate) fn apply_actor_panes(
         )));
     };
     let dir = config::Config::dir()?.join("state").join("layouts");
-    fs::create_dir_all(&dir)?;
-    let name = nexus_core::hash::sha256_hex(&workspace.display().to_string());
-    let path = dir.join(format!("{}.kdl", &name[..16]));
-    fs::write(&path, kdl)?;
+    let path = write_layout(&dir, workspace, &kdl, "")?;
     leading_args[i + 1] = path.display().to_string();
     Ok(CheckResult::Pass(format!(
         "actors tab: {}",

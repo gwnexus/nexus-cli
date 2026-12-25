@@ -101,7 +101,7 @@ pub(crate) struct RunLock {
 }
 
 /// An exclusive advisory lock on `<path>.lock`, released on drop.
-struct FileLock {
+pub(crate) struct FileLock {
     #[cfg(unix)]
     _file: fs::File,
 }
@@ -131,7 +131,7 @@ impl Drop for FileLock {
 }
 
 impl FileLock {
-    fn acquire(path: &Path) -> anyhow::Result<Self> {
+    pub(crate) fn acquire(path: &Path) -> anyhow::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;

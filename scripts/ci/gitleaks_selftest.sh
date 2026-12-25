@@ -2,8 +2,9 @@
 # -------------------------------------------------------------------
 # scripts/ci/gitleaks_selftest.sh: gitleaks config regression check
 # @purpose Fail if .gitleaks.toml silently drops the built-in rules
-#          (a synthetic token must be found), if any tracked file holds a
-#          finding, or if the allowlist exempts more than the fixtures.
+#          or the Nexus token rule (synthetic tokens must be found), if any
+#          tracked file or any commit holds a finding, or if the allowlist
+#          exempts more than the fixtures.
 # -------------------------------------------------------------------
 
 set -euo pipefail
@@ -34,6 +35,21 @@ if [ "$count" -ne 1 ]; then
 fi
 echo "OK: synthetic token detected."
 
+# 1b. Synthetic Nexus tokens of several kinds in a Bearer header, which only
+#     the project's own rule finds.
+mkdir "$tmp/nexus"
+for kind in pat node runner proj; do
+  printf 'curl -H "Authorization: Bearer %s%s_%s"\n' "nxs_" "$kind" \
+    "8f3kQ9zL2mX7vR4tW1yB6nC0pD5sH3jA7uE2gK9q" >> "$tmp/nexus/call.sh"
+done
+findings "$tmp/nexus.json" --source "$tmp/nexus" > /dev/null
+count=$(jq '[.[] | select(.RuleID == "nexus-token")] | length' "$tmp/nexus.json")
+if [ "$count" -ne 4 ]; then
+  echo "FAIL: expected 4 findings of the rule nexus-token, got $count."
+  exit 1
+fi
+echo "OK: synthetic Nexus tokens detected."
+
 # 2. Every tracked file (synthetic test tokens included) must stay clean:
 #    docs, workflows and the installer as well as the crates. The tracked
 #    files are copied out, so build output and untracked files do not count.
@@ -58,3 +74,18 @@ if [ "$count" -lt 1 ]; then
   exit 1
 fi
 echo "OK: allowlist exempts only the fixture values."
+
+# 4. The whole history: a secret stays public after a later commit removes it.
+if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+  echo "FAIL: shallow clone, the history cannot be scanned (use fetch-depth: 0)."
+  exit 1
+fi
+gitleaks detect --no-banner --redact --log-level error --config "$CONFIG" \
+  --report-format json --report-path "$tmp/history.json" --exit-code 0
+count=$(jq length "$tmp/history.json")
+if [ "$count" -ne 0 ]; then
+  echo "FAIL: $count finding(s) in the history:"
+  jq -r '.[] | "  \(.RuleID) \(.Commit[0:10]) \(.File):\(.StartLine)"' "$tmp/history.json"
+  exit 1
+fi
+echo "OK: history clean."

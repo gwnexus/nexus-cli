@@ -63,6 +63,11 @@ fn gh_host_override(host: &str) -> Option<String> {
     }
 }
 
+/// Whether an ambient `GH_HOST` would send `gh` past a github.com profile.
+fn other_gh_host(ambient: Option<&str>) -> bool {
+    ambient.is_some_and(|h| !h.is_empty() && !h.eq_ignore_ascii_case("github.com"))
+}
+
 /// Final resolved outcome of per-project `gh` handling for this
 /// invocation.
 enum GhOutcome {
@@ -1000,7 +1005,10 @@ pub async fn run(
     // ── 5.9. Claude Code preflight ───────────────────────────────────────────
     // Runs before the workspace opens, also with --skip-checks: a missing or
     // broken `claude` would otherwise only show up as failing panes.
-    if wants_claude(agent_owner.as_deref()) || effective_tool == "claude" {
+    // OpenCode started directly needs no Claude Code, whoever owns the project.
+    if effective_tool == "claude"
+        || (wants_claude(agent_owner.as_deref()) && effective_tool != "opencode")
+    {
         claude_preflight(skip_claude_check)?;
         // Never blocks: a missing plugin program only costs that plugin.
         for row in super::plugin_requirements::missing_rows(&plugin_requirements, &workspace) {
@@ -1087,7 +1095,9 @@ pub async fn run(
     // shell already has CLAUDE_CONFIG_DIR set (never overwrite an
     // explicitly-set shell var, same rule as the injection loop above).
     if let Some(dir) = &claude_config_dir {
-        if env::var("CLAUDE_CONFIG_DIR").is_ok() {
+        // `to_inject` holds only what the shell did not set.
+        let from_file = to_inject.iter().any(|(k, _, _)| k == "CLAUDE_CONFIG_DIR");
+        if env::var_os("CLAUDE_CONFIG_DIR").is_some() && !from_file {
             println!(
                 "   {} CLAUDE_CONFIG_DIR is already set in the shell: \
                  --account '{}' ignored to avoid overriding it.",
@@ -1110,6 +1120,12 @@ pub async fn run(
         env::set_var("GH_CONFIG_DIR", &plan.config_dir);
         if let Some(host) = &plan.host_override {
             env::set_var("GH_HOST", host);
+        } else if other_gh_host(env::var("GH_HOST").ok().as_deref()) {
+            env::remove_var("GH_HOST");
+            println!(
+                "   {} removed GH_HOST from the environment (the project's gh profile is for github.com)",
+                style("~").bold().yellow()
+            );
         }
         // Checked now, after the env files were injected: a token from
         // `.env.nexus.local` would otherwise win over the profile.
@@ -1804,6 +1820,23 @@ fn resolve_launch(
                 format!("{label}, plain (no zellij) [{src}]"),
             ),
             format!("plain ({src})"),
+        );
+    }
+    // The layout's panes start the project's tool, not the one of `--tool`.
+    let layout_tool = run_target
+        .map(|t| t.tool.as_str())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| config::tool_for_agent_owner(agent_owner));
+    if tool != layout_tool && cli_tool.is_some() {
+        return direct(
+            (
+                RowLevel::Warn,
+                format!(
+                    "{label}, plain: the zellij layout starts {}, not {label} [{src}]",
+                    tool_label(layout_tool)
+                ),
+            ),
+            format!("plain, layout is for another tool ({src})"),
         );
     }
     let layout_rel = run_target
@@ -4732,6 +4765,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_other_gh_host() {
+        assert!(other_gh_host(Some("ghe.example.com")));
+        for same in [None, Some(""), Some("GitHub.com")] {
+            assert!(!other_gh_host(same));
+        }
+    }
+
     const KDL: &str = ".nexus/claude/nexus-claude.kdl";
 
     /// A workspace dir with the CCX layout present.
@@ -4947,6 +4988,23 @@ mod tests {
         );
         assert_eq!(l.tool, "opencode");
         assert!(l.leading_args.is_empty());
+        // The layout would start Claude Code, so it is not used.
+        for source in [WorkspaceSource::LocalConfig, WorkspaceSource::Flag] {
+            for target in [Some(&t), None] {
+                let l = resolve_launch(
+                    Some("opencode"),
+                    None,
+                    Some("claude-cli"),
+                    target,
+                    Some(("zellij", source)),
+                    &dir,
+                    &host(true),
+                );
+                assert_eq!(l.tool, "opencode");
+                assert!(!l.workspace);
+                assert_eq!(l.row.0, RowLevel::Warn);
+            }
+        }
         // --tool claude --workspace zellij: explicit combination.
         let l = resolve_launch(
             Some("claude"),

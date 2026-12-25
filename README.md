@@ -41,7 +41,7 @@ Requires Rust >= 1.86.
 ### Pin a version
 
 ```bash
-NEXUS_VERSION=v0.6.12 curl -fsSL https://nexus.gatewarden.eu/install.sh | bash
+curl -fsSL https://nexus.gatewarden.eu/install.sh | NEXUS_VERSION=v0.55.3 bash
 ```
 
 ## Quick Start

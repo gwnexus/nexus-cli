@@ -117,6 +117,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # The whole history is scanned.
+          fetch-depth: 0
 
       - name: Install gitleaks
         run: |

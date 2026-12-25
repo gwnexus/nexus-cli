@@ -199,3 +199,57 @@ fn the_countdown_leaves_later_input_to_the_tool() {
     let got = std::fs::read_to_string(ws.home.join("started")).unwrap();
     assert_eq!(got, "first line\n");
 }
+
+/// Put a stand-in program that writes `$CLAUDE_CONFIG_DIR` to
+/// `$HOME/started` first on the `PATH` of [`workspace`].
+fn stand_in(ws: &Workspace, name: &str) {
+    let path = ws.home.join("bin").join(name);
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi\n\
+         echo \"dir=$CLAUDE_CONFIG_DIR\" > \"$HOME/started\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// `--tool opencode` in a Claude Code project starts without Claude Code.
+#[test]
+fn opencode_starts_without_claude_code() {
+    let (api, ws, path) = workspace();
+    stand_in(&ws, "opencode");
+    let claude = ws.home.join("bin/claude");
+    std::fs::write(&claude, "#!/bin/sh\nexit 1\n").unwrap();
+    let env = [
+        ("NEXUS_PRIVATE_TOKEN", "test-token"),
+        ("PATH", path.as_str()),
+    ];
+    ws.nexus_env(&api, &["run", "--tool", "opencode", "--plain"], &env)
+        .assert_ok();
+    assert!(ws.home.join("started").exists());
+
+    std::fs::remove_file(ws.home.join("started")).unwrap();
+    let out = ws.nexus_env(&api, &["run", "--tool", "claude", "--plain"], &env);
+    out.assert_contains("Claude Code is required");
+    assert!(!ws.home.join("started").exists(), "{}", out.all());
+}
+
+/// `--account` wins over an env file, a value set in the shell over both.
+#[test]
+fn the_account_wins_over_an_env_file() {
+    let (api, ws, path) = workspace();
+    stand_in(&ws, "claude");
+    ws.write(".env.nexus.local", "CLAUDE_CONFIG_DIR=/from/file\n");
+    let args = ["run", "--tool", "claude", "--account", "work"];
+    let mut env = vec![
+        ("NEXUS_PRIVATE_TOKEN", "test-token"),
+        ("PATH", path.as_str()),
+    ];
+    ws.nexus_env(&api, &args, &env).assert_ok();
+    let started = || std::fs::read_to_string(ws.home.join("started")).unwrap();
+    assert!(started().trim_end().ends_with("/work"), "{}", started());
+
+    env.push(("CLAUDE_CONFIG_DIR", "/from/shell"));
+    ws.nexus_env(&api, &args, &env).assert_ok();
+    assert_eq!(started(), "dir=/from/shell\n");
+}
