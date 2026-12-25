@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **The dispatch manager loses and repeats no notice after a write error.** A half-written queue record no longer damages the next one, a notice counts as queued only once it is on disk, and a delivery whose record cannot be written is not sent again while the manager runs. An event that arrives while the manager is stopped on a still empty feed is not skipped.
+- **An open dispatches pane starts to listen after `nexus dispatch runner register`** without a restart, and shows the manager's state also while Nexus cannot be reached.
+- **Runner commands that run at the same time keep the newest registration.** `revoke` and `titles` no longer remove or undo one that was made meanwhile. An unreadable runner file no longer costs the valid one of an earlier version.
+- **The dispatches pane keeps the Claude Code pane's settings** when its line ends with a comment, and two starts with different layouts no longer share a generated file.
 - **The installer builds the right version into the right place.** When a release has no binary for the platform, the source build uses the tag of that release and installs into the chosen directory; before, it built the default branch into cargo's own directory. It also stops when the binary cannot be written, checks for Rust 1.86, and says when another `nexus` comes first on `PATH`.
 - **`nexus upgrade` replaces the running binary** when its directory is writable, and exits non-zero when the installer fails.
 - **`nexus project` rejects an unusable `--expires`** instead of crashing on a non-ASCII unit or a number that is too large.

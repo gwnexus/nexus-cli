@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::json_store::FileLock;
 use anyhow::Context;
 use console::style;
 use nexus_core::api::{
@@ -156,14 +157,27 @@ pub(crate) fn hub_paths(api_url: &str) -> anyhow::Result<HubPaths> {
 
 /// Move `dispatch-runner.json` to its hub's file and the listener state
 /// (`state/dispatch/runner.json`, with the cursor) to the hub's directory,
-/// so nothing has to be registered again. Files already in place win.
+/// so nothing has to be registered again. Files already in place win; one
+/// that is not a registration is set aside as `<file>.invalid`.
 pub(crate) fn migrate_legacy(config_dir: &Path) -> anyhow::Result<bool> {
     let legacy = config_dir.join(LEGACY_RUNNER_FILE);
     let Some(file) = load_runner_file(&legacy)? else {
         return Ok(false);
     };
     let paths = hub_paths_in(config_dir, &file.api_url);
-    if !paths.runner_file.exists() {
+    let _lock = FileLock::acquire(&paths.runner_file)?;
+    let in_place = match fs::read_to_string(&paths.runner_file) {
+        Ok(body) if serde_json::from_str::<RunnerFile>(&body).is_ok() => true,
+        Ok(_) => {
+            let mut aside = paths.runner_file.as_os_str().to_owned();
+            aside.push(".invalid");
+            fs::rename(&paths.runner_file, aside)?;
+            false
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    if !in_place {
         write_private(&paths.runner_file, &fs::read_to_string(&legacy)?)?;
     }
     let old_state = paths.state_dir.join("runner.json");
@@ -448,6 +462,12 @@ pub async fn register(api_url: &str, opts: RegisterOptions<'_>) -> anyhow::Resul
         expires_in_days: opts.expires_days,
     };
     let resp = client.runner_register(&request).await?;
+    let lock = FileLock::acquire(&path)?;
+    // `titles` may have changed the file since it was read above.
+    let previous = load_runner_file(&paths.runner_file)
+        .ok()
+        .flatten()
+        .or(previous);
     let file = RunnerFile {
         runner_id: resp.runner_id.clone(),
         token: resp.token.into_inner(),
@@ -468,6 +488,7 @@ pub async fn register(api_url: &str, opts: RegisterOptions<'_>) -> anyhow::Resul
     if paths.runner_file != path {
         let _ = fs::remove_file(&paths.runner_file);
     }
+    drop(lock);
 
     println!(
         "{} runner {} ({}), token {}… stored in {} (0600)",
@@ -687,9 +708,13 @@ pub async fn control(api_url: &str, action: &str) -> anyhow::Result<()> {
         .await?;
     match action {
         "revoke" => {
-            fs::remove_file(&path)?;
+            let what = if remove_registration(&path, &file)? {
+                "the local token file was removed"
+            } else {
+                "the local token file holds a newer registration and was kept"
+            };
             println!(
-                "{} runner {}; the local token file was removed",
+                "{} runner {}; {what}",
                 style("Revoked").red().bold(),
                 file.runner_id
             );
@@ -708,9 +733,25 @@ pub async fn control(api_url: &str, action: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Remove the runner file while it still holds `revoked`; `false` when
+/// another command has registered in the meantime.
+fn remove_registration(path: &Path, revoked: &RunnerFile) -> anyhow::Result<bool> {
+    let _lock = FileLock::acquire(path)?;
+    match load_runner_file(path)? {
+        Some(now) if now.runner_id != revoked.runner_id || now.token != revoked.token => Ok(false),
+        Some(_) => {
+            fs::remove_file(path)?;
+            Ok(true)
+        }
+        None => Ok(true),
+    }
+}
+
 /// `nexus dispatch runner titles on|off`: whether notices quote the
 /// sender's title. Local only; a running listener picks it up on restart.
 pub fn set_notice_titles(api_url: &str, on: bool) -> anyhow::Result<()> {
+    // Locked and read again: a registration in between must not be undone.
+    let _lock = FileLock::acquire(&require_runner(api_url)?.0)?;
     let (path, mut file) = require_runner(api_url)?;
     file.notice_titles = on;
     save_runner_file(&path, &file)?;
@@ -915,6 +956,35 @@ mod tests {
         let kept = load_runner_file(&paths.runner_file).unwrap().unwrap();
         assert_eq!(kept.runner_id, "r-new");
         assert!(!c.join(LEGACY_RUNNER_FILE).exists());
+    }
+
+    #[test]
+    fn test_migration_replaces_an_invalid_file_and_keeps_it_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = dir.path();
+        let paths = hub_paths_in(c, PROD);
+        write_private(&paths.runner_file, "{ cut off").unwrap();
+        write_private(&c.join(LEGACY_RUNNER_FILE), &runner(PROD, "r-old")).unwrap();
+        assert!(migrate_legacy(c).unwrap());
+        let kept = load_runner_file(&paths.runner_file).unwrap().unwrap();
+        assert_eq!(kept.runner_id, "r-old");
+        let aside = format!("{}.invalid", paths.runner_file.display());
+        assert_eq!(fs::read_to_string(aside).unwrap(), "{ cut off");
+        assert_eq!(all_runners_in(c).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_revoke_removes_only_its_own_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.json");
+        write_private(&path, &runner(PROD, "r-old")).unwrap();
+        let old = load_runner_file(&path).unwrap().unwrap();
+        write_private(&path, &runner(PROD, "r-new")).unwrap();
+        assert!(!remove_registration(&path, &old).unwrap());
+        let new = load_runner_file(&path).unwrap().unwrap();
+        assert_eq!(new.runner_id, "r-new");
+        assert!(remove_registration(&path, &new).unwrap());
+        assert!(!path.exists());
     }
 
     #[test]

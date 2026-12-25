@@ -1086,12 +1086,12 @@ pub async fn status(api_url: &str, opts: StatusOptions<'_>) -> anyhow::Result<()
             .unwrap_or_else(|| short_id(&project_id)),
     };
     // With --watch the view also runs the runner, or says why it cannot.
-    let blocker = (opts.listen && opts.watch)
-        .then(|| super::dispatch_listen::listen_blocker(&project_id, api_url))
-        .flatten();
-    let listener = (opts.listen && opts.watch && blocker.is_none())
-        .then(|| super::dispatch_listen::spawn_embedded(api_url));
-    let runner = || {
+    // Looked at again on each refresh, so a registration made meanwhile
+    // starts it.
+    let mut blocker = None;
+    let mut listener = None;
+    type Slot = std::sync::Arc<std::sync::Mutex<Option<String>>>;
+    let runner = |blocker: &Option<String>, listener: &Option<Slot>| {
         let mut r = runner_file.as_deref().map(runner_state).unwrap_or(Runner {
             state: "none".into(),
             note: None,
@@ -1115,7 +1115,7 @@ pub async fn status(api_url: &str, opts: StatusOptions<'_>) -> anyhow::Result<()
             project_name(&names),
             &names,
             &lists,
-            runner(),
+            runner(&blocker, &listener),
             opts.window_days,
             now,
         );
@@ -1139,6 +1139,12 @@ pub async fn status(api_url: &str, opts: StatusOptions<'_>) -> anyhow::Result<()
     let term = console::Term::stdout();
     let mut last: Option<Snapshot> = None;
     loop {
+        if opts.listen && listener.is_none() {
+            blocker = super::dispatch_listen::listen_blocker(&project_id, api_url);
+            if blocker.is_none() {
+                listener = Some(super::dispatch_listen::spawn_embedded(api_url));
+            }
+        }
         let now = now_ms();
         match fetch(&client, &project_id).await {
             Ok(lists) => {
@@ -1158,7 +1164,7 @@ pub async fn status(api_url: &str, opts: StatusOptions<'_>) -> anyhow::Result<()
                     project_name(&names),
                     &names,
                     &lists,
-                    runner(),
+                    runner(&blocker, &listener),
                     opts.window_days,
                     now,
                 );
@@ -1175,13 +1181,15 @@ pub async fn status(api_url: &str, opts: StatusOptions<'_>) -> anyhow::Result<()
                         project_name(&names),
                         &names,
                         &Lists::default(),
-                        runner(),
+                        runner(&blocker, &listener),
                         opts.window_days,
                         now,
                     );
                     s.only = opts.only;
                     s
                 });
+                // Local, so it is current also without the hub.
+                snap.runner = runner(&blocker, &listener);
                 snap.error = Some(format!(
                     "{} at {}Z",
                     error_text(e.as_ref()),
@@ -1252,41 +1260,56 @@ fn layout_with_dispatch_pane(layout: &str, nexus: &str) -> Option<String> {
 /// the start of its line to the end of its last line (its child block
 /// included).
 fn claude_pane_span(layout: &str) -> Option<(usize, usize)> {
-    let tab = layout.find("tab name=\"CLAUDE\"")?;
-    let rel = layout[tab..].find("name=\"claude\"")?;
-    let name_at = tab + rel;
-    let at = layout[..name_at].rfind('\n').map_or(0, |i| i + 1);
+    let line_start = |at: usize| layout[..at].rfind('\n').map_or(0, |i| i + 1);
+    let tab = line_start(layout.find("tab name=\"CLAUDE\"")?);
+    let tab_end = node_end(layout, tab)?;
+    let name_at = tab + layout[tab..tab_end].find("name=\"claude\"")?;
+    let at = line_start(name_at);
     if !layout[at..name_at].trim_start().starts_with("pane") {
         return None;
     }
-    let line_end = layout[name_at..]
-        .find('\n')
-        .map_or(layout.len(), |i| name_at + i);
-    if !layout[at..line_end].trim_end().ends_with('{') {
-        return Some((at, (line_end + 1).min(layout.len())));
-    }
-    // Match the child block's braces, skipping quoted strings.
-    let (mut depth, mut quoted, mut escaped) = (0usize, false, false);
-    for (i, c) in layout[at..].char_indices() {
-        match c {
-            _ if escaped => escaped = false,
-            '\\' if quoted => escaped = true,
-            '"' => quoted = !quoted,
-            '{' if !quoted => depth += 1,
-            '}' if !quoted => {
+    Some((at, node_end(layout, at)?))
+}
+
+/// End of the last line of the KDL node whose line starts at `at`: the line
+/// itself, or the one that closes its child block. Braces in quoted strings
+/// and comments do not count.
+fn node_end(layout: &str, at: usize) -> Option<usize> {
+    let line_end = |from: usize| {
+        layout[from..]
+            .find('\n')
+            .map_or(layout.len(), |i| from + i + 1)
+    };
+    let bytes = layout.as_bytes();
+    let (mut depth, mut quoted) = (0usize, false);
+    let mut i = at;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if quoted => i += 1,
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                // The line end itself is looked at next.
+                i += layout[i..].find('\n').unwrap_or(layout.len() - i);
+                continue;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += layout[i..].find("*/")? + 2;
+                continue;
+            }
+            b'\n' if depth == 0 => return Some(i + 1),
+            b'{' => depth += 1,
+            b'}' => {
                 depth = depth.checked_sub(1)?;
                 if depth == 0 {
-                    let close = at + i + 1;
-                    let end = layout[close..]
-                        .find('\n')
-                        .map_or(layout.len(), |j| close + j + 1);
-                    return Some((at, end));
+                    return Some(line_end(i));
                 }
             }
             _ => {}
         }
+        i += 1;
     }
-    None
+    (depth == 0 && !quoted).then_some(layout.len())
 }
 
 /// The node header without its `size="..."` property, and that value.
@@ -1366,10 +1389,7 @@ fn extend_layout_arg(
     let Some(kdl) = layout.and_then(|l| layout_with_dispatch_pane(&l, nexus)) else {
         return Ok(CheckResult::Warn(format!("could not extend {layout_path}")));
     };
-    fs::create_dir_all(dir)?;
-    let name = nexus_core::hash::sha256_hex(&workspace.display().to_string());
-    let path = dir.join(format!("{}-dispatch.kdl", &name[..16]));
-    fs::write(&path, kdl)?;
+    let path = super::lane::write_layout(dir, workspace, &kdl, "-dispatch")?;
     leading_args[i + 1] = path.display().to_string();
     Ok(CheckResult::Pass(
         "nexus dispatch status --watch --compact".into(),
@@ -1439,6 +1459,7 @@ pub(crate) fn open_pane_in_session() -> CheckResult {
     };
     let dump = std::process::Command::new("zellij")
         .args(["action", "dump-layout"])
+        .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
         .ok()
@@ -1453,6 +1474,7 @@ pub(crate) fn open_pane_in_session() -> CheckResult {
     }
     match std::process::Command::new("zellij")
         .args(session_pane_args(&nexus))
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .status()
     {
@@ -1461,6 +1483,7 @@ pub(crate) fn open_pane_in_session() -> CheckResult {
             for &args in SHRINK_PANE {
                 let _ = std::process::Command::new("zellij")
                     .args(args)
+                    .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .status();
@@ -1767,6 +1790,20 @@ mod tests {
     }
 
     #[test]
+    fn test_dispatch_pane_finds_the_whole_claude_pane() {
+        // A comment after the brace, and one with a brace in it.
+        let layout = "layout {\n    tab name=\"CLAUDE\" {\n        pane name=\"claude\" { // Keep flags\n            // not a } brace\n            args \"--verbose\"\n        }\n        pane name=\"terminal\"\n    }\n}\n";
+        let out = layout_with_dispatch_pane(layout, "/bin/nexus").unwrap();
+        let expected = "            pane name=\"claude\" { // Keep flags\n                // not a } brace\n                args \"--verbose\"\n            }\n            pane command=\"/bin/nexus\" name=\"dispatches\"";
+        assert!(out.contains(expected), "{out}");
+        // A claude pane of another tab is not the one.
+        let other = "layout {\n    tab name=\"CLAUDE\" {\n        pane name=\"terminal\"\n    }\n    tab name=\"X\" {\n        pane name=\"claude\"\n    }\n}\n";
+        assert_eq!(claude_pane_span(other), None);
+        let out = layout_with_dispatch_pane(other, "/bin/nexus").unwrap();
+        assert!(out.contains("    tab name=\"dispatches\" {"), "{out}");
+    }
+
+    #[test]
     fn test_dispatch_pane_keeps_the_claude_pane_args() {
         // The personal layout may start Claude Code with flags (e.g.
         // `--verbose`); adding the dispatches pane must keep them as written.
@@ -1994,6 +2031,13 @@ mod tests {
             .unwrap()
             .contains("name=\"dispatches\""));
         assert!(!fs::read_to_string(&src).unwrap().contains("dispatches"));
+        // Another layout of the same workspace gets its own file.
+        let first = args[1].clone();
+        fs::write(&src, "layout {\n    pane name=\"other\"\n}\n").unwrap();
+        let mut args = vec!["--layout".to_string(), src.display().to_string()];
+        extend_layout_arg(Path::new("/ws"), &mut args, "/bin/nexus", &out).unwrap();
+        assert_ne!(args[1], first);
+        assert!(fs::read_to_string(&first).unwrap().contains("\"MAIN\""));
         let mut none = vec!["--other".to_string()];
         assert!(matches!(
             extend_layout_arg(Path::new("/ws"), &mut none, "n", &out).unwrap(),
