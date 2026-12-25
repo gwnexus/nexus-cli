@@ -13,6 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - **`NEXUS_TRUSTED_SENTRY_HOSTS` is no longer taken from `.nexus/env`.** Only the operator decides which hosts get the Sentry token: set it in the shell or in `.env.nexus.local`.
 
+## [0.55.1] - 2026-12-24
+
+### Fixed
+- **The managed exclude block lists every path the server sends.** `nexus pull` left out a path that a hand-written line in `.git/info/exclude` already listed, so removing that line made the path visible to git until the next pull. The block now holds the path as well; your own lines stay as they are. A repeated pull no longer moves an unchanged block to the end of the file.
+
+## [0.55.0] - 2026-12-24
+
+Same code as 0.55.0-rc.4. The entries of the four release candidates below describe all changes since 0.54.0. The most important ones when updating:
+
+- A start on the Nexus Gateway path needs a current answer from Nexus that allows it.
+- `nexus preflight`, `nexus status` and `nexus run` use fixed exit codes, and `--json` prints one object. Scripts that expect exit code 0 or 1 need a check.
+- `nexus run` warns about env-file variables outside the allow-list. They are still exported; the next minor release stops that.
+
 ## [0.55.0-rc.4] - 2026-12-20
 
 ### Fixed

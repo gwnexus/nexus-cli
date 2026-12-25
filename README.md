@@ -1531,7 +1531,7 @@ server level.
 Every `nexus pull` writes the server's `git_exclude` list into a managed
 block in `.git/info/exclude` (`# >>> nexus managed exclude (server)`); paths
 the server stops sending are removed from it, your own lines are never
-touched, and unsafe entries (absolute, `..`, `!`, `#`) are ignored. In a
+touched (a path you also list by hand is written to the block as well), and unsafe entries (absolute, `..`, `!`, `#`) are ignored. In a
 workspace at the repository's top level the entries are written anchored
 (`/.vault`, `/devbox.json`), so a folder of the same name deeper in the
 repository (`infra/.vault/`) is neither hidden from git nor reported as

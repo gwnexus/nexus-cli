@@ -372,3 +372,39 @@ fn unshadowed_project_updates_delivered_tracked_files() {
     assert!(!run.all().contains("shadowed project"));
     assert!(ws.read(SETUP).contains("v2"));
 }
+
+/// Every path the server sends lands in the managed exclude block, also one
+/// listed by hand; the hand-written line is never changed.
+#[test]
+fn pull_manages_exclude_paths_that_are_also_listed_by_hand() {
+    const EXCLUDE: &str = ".git/info/exclude";
+    let managed = |text: &str| -> Vec<String> {
+        text.lines()
+            .skip_while(|l| *l != "# >>> nexus managed exclude (server)")
+            .skip(1)
+            .take_while(|l| !l.starts_with("# <<<"))
+            .map(String::from)
+            .collect()
+    };
+    let by_hand = "# >>> local tooling\n.rtk/\n# <<< local tooling\n";
+    let mut backend = full_backend();
+    backend.shadow = Some("off");
+    backend.git_exclude = vec![".rtk/", ".taskmaster/"];
+    let (api, ws) = setup(&backend);
+    ws.write(EXCLUDE, by_hand);
+
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    let first = ws.read(EXCLUDE);
+    assert_eq!(managed(&first), vec!["/.rtk/", "/.taskmaster/"]);
+    assert!(first.contains(by_hand), "hand-written lines changed");
+
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    assert_eq!(ws.read(EXCLUDE), first, "second pull changed the file");
+
+    backend.git_exclude = vec![".taskmaster/"];
+    backend.install(&api);
+    ws.nexus(&api, &["pull", "--trust"]).assert_ok();
+    let after = ws.read(EXCLUDE);
+    assert_eq!(managed(&after), vec!["/.taskmaster/"]);
+    assert!(after.contains(by_hand), "hand-written lines changed");
+}
