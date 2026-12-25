@@ -64,17 +64,15 @@ pub(crate) fn print_check(label: &str, result: &CheckResult) {
     println!("  {} {:<20} {}", icon, label, msg);
 }
 
+/// How long a version check may take before the program counts as missing.
+const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Run a command and capture stdout (first line, trimmed).
 pub(crate) fn cmd_version(bin: &str, args: &[&str]) -> Option<String> {
-    Proc::new(bin).args(args).output().ok().and_then(|o| {
-        if o.status.success() {
-            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            // Take first line only
-            Some(s.lines().next().unwrap_or("").to_string())
-        } else {
-            None
-        }
-    })
+    let out = super::bounded::output(Proc::new(bin).args(args), VERSION_TIMEOUT).ok()?;
+    out.status
+        .success()
+        .then(|| out.stdout.trim().lines().next().unwrap_or("").to_string())
 }
 
 /// Check: git
@@ -393,6 +391,7 @@ pub async fn run(api_url: &str, live: bool, json: bool) -> anyhow::Result<()> {
         &cwd,
         live,
         secrets,
+        None,
     )
     .await;
     for (label, c) in &plugin_checks {

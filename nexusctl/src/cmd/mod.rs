@@ -3,6 +3,7 @@
 mod actors;
 pub(crate) mod api_trust;
 pub(crate) mod auth;
+mod bounded;
 pub(crate) mod ccx;
 mod classification;
 mod claude_cmd;

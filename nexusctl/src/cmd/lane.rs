@@ -941,28 +941,12 @@ const LAYOUT_LEVEL_NODES: &[&str] = &[
 ];
 
 /// The layout with an `actors` tab: one pane per actor running
-/// `nexus actors run <slug>`. The `layout` node is found by reading the
-/// document, not by its last brace. A layout with explicit tabs gets one
-/// more; one without tabs gets its panes wrapped into a first tab. `None`
-/// when the layout cannot be extended safely (no single `layout` node with
-/// a children block, arguments on the `layout` node, or a document the
-/// reader does not support).
+/// `nexus actors run <slug>`. `None` as for [`layout_with_tab`].
 fn layout_with_actor_panes(
     layout: &str,
     actors: &[ClaudeLaneActor],
     nexus: &str,
 ) -> Option<String> {
-    let nodes = kdl_nodes(layout)?;
-    let mut roots = nodes.iter().filter(|n| n.depth == 0 && n.name == "layout");
-    let root = roots.next()?;
-    if roots.next().is_some() || root.has_entries {
-        return None;
-    }
-    let (open, close) = root.children?;
-    let children: Vec<&KdlNode> = nodes
-        .iter()
-        .filter(|n| n.depth == 1 && n.start > open && n.end <= close)
-        .collect();
     let mut tab =
         String::from("    tab name=\"actors\" {\n        pane split_direction=\"vertical\" {\n");
     for a in actors {
@@ -974,7 +958,27 @@ fn layout_with_actor_panes(
         ));
     }
     tab.push_str("        }\n    }\n");
+    layout_with_tab(layout, &tab)
+}
 
+/// The layout with `tab` (a complete `tab` node) as its last tab. The
+/// `layout` node is found by reading the document, not by its last brace. A
+/// layout with explicit tabs gets one more; one without tabs gets its panes
+/// wrapped into a first tab. `None` when the layout cannot be extended
+/// safely (no single `layout` node with a children block, arguments on the
+/// `layout` node, or a document the reader does not support).
+pub(crate) fn layout_with_tab(layout: &str, tab: &str) -> Option<String> {
+    let nodes = kdl_nodes(layout)?;
+    let mut roots = nodes.iter().filter(|n| n.depth == 0 && n.name == "layout");
+    let root = roots.next()?;
+    if roots.next().is_some() || root.has_entries {
+        return None;
+    }
+    let (open, close) = root.children?;
+    let children: Vec<&KdlNode> = nodes
+        .iter()
+        .filter(|n| n.depth == 1 && n.start > open && n.end <= close)
+        .collect();
     // A default tab template applies to every tab, the added one too: it
     // needs a `children` slot for the tab's panes.
     let template_without_slot = children

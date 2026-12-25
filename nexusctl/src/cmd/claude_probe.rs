@@ -6,11 +6,11 @@
 //! `claude --version` succeeds within [`VERSION_TIMEOUT`].
 
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
+use super::bounded::Failure;
 use super::preflight::CheckResult;
 
 /// How long `claude --version` may take.
@@ -108,36 +108,19 @@ pub(crate) fn locate(path_var: Option<&OsStr>, home: Option<&Path>) -> Option<(P
 /// Run `<bin> --version` with a timeout: the first output line, or why it
 /// failed.
 pub(crate) fn version_of(bin: &Path, timeout: Duration) -> Result<String, String> {
-    let mut child = Command::new(bin)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("could not start: {e}"))?;
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "--version did not answer within {}s",
-                    timeout.as_secs()
-                ));
+    let done = super::bounded::output(Command::new(bin).arg("--version"), timeout).map_err(
+        |e| match e {
+            Failure::Start(e) => format!("could not start: {e}"),
+            Failure::Wait(e) => format!("wait failed: {e}"),
+            Failure::TimedOut => {
+                format!("--version did not answer within {}s", timeout.as_secs())
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(e) => return Err(format!("wait failed: {e}")),
-        }
-    };
-    let mut out = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_string(&mut out);
+        },
+    )?;
+    if !done.status.success() {
+        return Err(format!("--version exited with {}", done.status));
     }
-    if !status.success() {
-        return Err(format!("--version exited with {status}"));
-    }
+    let out = done.stdout;
     let line = out.lines().next().unwrap_or("").trim().to_string();
     if line.is_empty() {
         return Err("--version printed nothing".into());

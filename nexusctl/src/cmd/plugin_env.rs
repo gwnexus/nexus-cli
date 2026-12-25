@@ -54,6 +54,31 @@ pub(crate) enum Local {
 }
 
 impl EnvFiles {
+    /// What this `nexus run` sets for the tool: name, value and whether the
+    /// value still comes from the encrypted file.
+    pub(crate) fn from_launch<'a>(
+        vars: impl Iterator<Item = (&'a str, &'a str, bool)>,
+        secrets: Setting,
+    ) -> Self {
+        let mut out = Self {
+            file: operator_file(secrets),
+            ..Self::default()
+        };
+        for (name, value, encrypted) in vars {
+            if encrypted {
+                out.encrypted.insert(name.to_string());
+            } else {
+                out.values.insert(name.to_string(), value.to_string());
+            }
+        }
+        out
+    }
+
+    /// The value the tool gets for `name`: the shell's, then the files'.
+    pub(crate) fn value(&self, name: &str) -> Option<String> {
+        local_value(name, &self.values)
+    }
+
     fn local(&self, name: &str) -> Local {
         if local_value(name, &self.values).is_some() {
             Local::Set
@@ -65,17 +90,22 @@ impl EnvFiles {
     }
 }
 
+/// The operator's file of a workspace.
+fn operator_file(secrets: Setting) -> &'static str {
+    if secrets.encrypted() {
+        enc_env::FILE
+    } else {
+        ".env.nexus.local"
+    }
+}
+
 /// The env files `nexus run` exports, without git-tracked files. A variable
 /// `nexus run` keeps from the agent is not set for it.
 fn env_files(workspace: &Path, secrets: Setting) -> EnvFiles {
     let filter = EnvFilter::load(workspace);
     let encrypted = secrets.encrypted();
     let mut out = EnvFiles {
-        file: if encrypted {
-            enc_env::FILE
-        } else {
-            ".env.nexus.local"
-        },
+        file: operator_file(secrets),
         ..EnvFiles::default()
     };
     for (rel, from_user) in [(".nexus/env", false), (".env.nexus.local", true)] {
@@ -310,7 +340,8 @@ pub(crate) async fn sentry_live(
 }
 
 /// Everything `nexus preflight` shows for plugins: the variable and setting
-/// lines, then (with `live`) the Sentry live check.
+/// lines, then (with `live`) the Sentry live check. `launch` is what a start
+/// in progress sets for the tool; without it the env files are read.
 pub(crate) async fn checks(
     api_url: &str,
     token: Option<&str>,
@@ -318,6 +349,7 @@ pub(crate) async fn checks(
     workspace: &Path,
     live: bool,
     secrets: Setting,
+    launch: Option<&EnvFiles>,
 ) -> Vec<(&'static str, CheckResult)> {
     let (Some(token), Some(project_id)) = (token, project_id) else {
         return vec![(
@@ -343,18 +375,28 @@ pub(crate) async fn checks(
             )];
         }
     };
-    let files = env_files(workspace, secrets);
+    let read;
+    let files = match launch {
+        Some(files) => files,
+        None => {
+            read = env_files(workspace, secrets);
+            &read
+        }
+    };
     let mut out: Vec<(&'static str, CheckResult)> =
         evaluate(&resp, files.file, |name| files.local(name))
             .into_iter()
             .map(|c| ("plugin-env", c))
             .collect();
-    if let Err(e) = enc_env::inspect(workspace, secrets) {
-        out.push(("plugin-env", CheckResult::Fail(format!("{e:#}"))));
+    // A start has already read the encrypted file.
+    if launch.is_none() {
+        if let Err(e) = enc_env::inspect(workspace, secrets) {
+            out.push(("plugin-env", CheckResult::Fail(format!("{e:#}"))));
+        }
     }
     if live {
         let sentry = resp.dev_tools.as_ref().and_then(|d| d.sentry.as_ref());
-        if let Some(c) = sentry_live(sentry, &files).await {
+        if let Some(c) = sentry_live(sentry, files).await {
             out.push(("sentry-live", c));
         }
     }
