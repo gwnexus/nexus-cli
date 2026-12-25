@@ -1218,8 +1218,9 @@ fn kdl_string(value: &str) -> String {
 /// --watch --compact` directly below the `claude` pane of the CLAUDE tab, at
 /// 13% of the height like the hub workspace presets; the claude pane and its
 /// new neighbour share the claude pane's place and size. A layout without a
-/// claude pane gets a separate `dispatches` tab. `None` when the layout has
-/// no closing brace.
+/// claude pane gets a separate `dispatches` tab; its own panes move into a
+/// first tab when it has none, because Zellij rejects tabs next to panes.
+/// `None` when the layout cannot be extended safely.
 fn layout_with_dispatch_pane(layout: &str, nexus: &str) -> Option<String> {
     let args = "args \"dispatch\" \"status\" \"--watch\" \"--compact\"";
     if let Some((at, end)) = claude_pane_span(layout) {
@@ -1240,13 +1241,11 @@ fn layout_with_dispatch_pane(layout: &str, nexus: &str) -> Option<String> {
         );
         return Some(format!("{}{pane}{}", &layout[..at], &layout[end..]));
     }
-    let end = layout.rfind('}')?;
     let tab = format!(
         "    tab name=\"dispatches\" {{\n        pane command={} name=\"dispatches\" {{\n            {args}\n        }}\n    }}\n",
         kdl_string(nexus)
     );
-    let head = layout[..end].trim_end();
-    Some(format!("{head}\n{tab}{}", &layout[end..]))
+    super::lane::layout_with_tab(layout, &tab)
 }
 
 /// Byte span of the `pane ... name="claude"` node in the CLAUDE tab, from
@@ -2059,6 +2058,20 @@ mod tests {
         assert!(out.contains("tab name=\"dispatches\""));
         assert!(out.trim_end().ends_with('}'));
         assert_eq!(layout_with_dispatch_pane("no braces", "n"), None);
+    }
+
+    #[test]
+    fn test_dispatch_tab_wraps_the_panes_of_a_layout_without_tabs() {
+        let layout = "layout {\n    pane size=\"60%\"\n    pane command=\"htop\"\n}\n// end }\n";
+        let out = layout_with_dispatch_pane(layout, "/bin/nexus").unwrap();
+        assert!(
+            out.contains("    tab {\n        pane size=\"60%\"\n        pane command=\"htop\"\n    }\n    tab name=\"dispatches\" {"),
+            "{out}"
+        );
+        assert!(out.ends_with("}\n// end }\n"), "{out}");
+        // Tabs next to layout-level panes are not valid: left alone.
+        let mixed = "layout {\n    pane\n    tab {\n        pane\n    }\n}\n";
+        assert_eq!(layout_with_dispatch_pane(mixed, "n"), None);
     }
 
     const OTHER: &str = "00000000-0000-4000-8000-0000000000cc";
