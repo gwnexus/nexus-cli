@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Building from source needs Rust 1.86.** The documentation said 1.85, but the locked dependencies already needed 1.86. CI now builds with the stated minimum.
+
 ### Fixed
 - **`nexus run`: the countdown leaves the keyboard to the tool.** After the countdown the CLI kept reading input and could swallow the first key pressed in the started tool.
 - **`nexus run`: the plugin check looks at what the tool really gets.** A required variable that Nexus supplies for this start no longer counts as missing because the last `nexus pull` did not write it, and one the start leaves out no longer counts as set.

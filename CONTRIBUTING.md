@@ -11,7 +11,7 @@ Thank you for your interest in contributing to the Nexus CLI.
 
 ## Requirements
 
-- Rust >= 1.85 (install via [rustup](https://rustup.rs))
+- Rust >= 1.86 (install via [rustup](https://rustup.rs))
 - `cargo fmt` and `cargo clippy` must pass without warnings
 
 ## Development Workflow

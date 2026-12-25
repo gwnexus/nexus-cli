@@ -44,6 +44,26 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
+  minimum-rust:
+    name: Minimum Rust version
+    runs-on: blacksmith-2vcpu-ubuntu-2204
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Read the version from Cargo.toml
+        id: rust
+        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install that Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+
+      - name: Build with the locked dependencies
+        run: cargo check --workspace --locked
+
   clippy:
     name: Clippy
     runs-on: blacksmith-2vcpu-ubuntu-2204
