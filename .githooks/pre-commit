@@ -20,7 +20,7 @@ fi
 
 echo "[pre-commit] Running gitleaks on staged changes..."
 GITLEAKS_EXIT=0
-gitleaks protect --staged --config=.gitleaks.toml --no-banner || GITLEAKS_EXIT=$?
+gitleaks protect --staged --redact --config=.gitleaks.toml --no-banner || GITLEAKS_EXIT=$?
 
 if [ "$GITLEAKS_EXIT" -eq 0 ]; then
   echo "[pre-commit] No secrets detected."

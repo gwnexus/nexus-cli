@@ -8,6 +8,14 @@ title = "nexus-cli gitleaks config"
 [extend]
 useDefault = true
 
+# The built-in rules miss most Nexus tokens, for example in a Bearer header.
+[[rules]]
+  id = "nexus-token"
+  description = "Nexus token (personal, node, command, runner, SIEM or project)"
+  regex = '''\bnxs_[a-z]{2,12}_[A-Za-z0-9_-]{40,}'''
+  entropy = 3.5
+  keywords = ["nxs_"]
+
 [allowlist]
   description = "Global allowlist"
   # Synthetic tokens used in the test suite (auth_tests.rs, pull.rs tests,
