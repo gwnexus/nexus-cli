@@ -101,13 +101,14 @@ pub async fn link(api_url: &str, project_id: Option<&str>) -> anyhow::Result<()>
         env: None,
     });
     let previous = project_config.project.as_ref().map(|p| p.id.clone());
-    // Relinking the same project keeps its cached start gate (link does not
-    // fetch a new one); another project starts without one.
-    let start_gate = project_config
+    // Relinking the same project keeps what is cached of it (link does not
+    // fetch it again); another project starts without.
+    let (start_gate, env_secrets) = project_config
         .project
         .as_ref()
         .filter(|p| p.id == selected_project.id)
-        .and_then(|p| p.start_gate.clone());
+        .map(|p| (p.start_gate.clone(), p.env_secrets.clone()))
+        .unwrap_or_default();
 
     // Write to .nexus/config.toml
     let project_info = ProjectInfo {
@@ -118,6 +119,7 @@ pub async fn link(api_url: &str, project_id: Option<&str>) -> anyhow::Result<()>
             .agent_owner
             .clone()
             .filter(|v| !v.is_empty()),
+        env_secrets,
         run_target: None,
         start_gate,
     };

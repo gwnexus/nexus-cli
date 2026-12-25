@@ -8,7 +8,9 @@
 //! Storage model (nexus-cli ADR: project inference token storage):
 //! - Canonical secret store: `~/.config/nexus/project-tokens.toml` (mode 0600).
 //! - Workspace exposure: `NEXUS_PROJECT_TOKEN` written to the gitignored
-//!   `.env.nexus.local`, which OpenCode / `nexus run` load automatically.
+//!   `.env.nexus.local`, which OpenCode / `nexus run` load automatically. A
+//!   project with an encrypted env file does not use that file: there the
+//!   token stays in the store, and `nexus run` exports it from there.
 //! - `NEXUS_PROJECT_TOKEN` in the environment always overrides the store (CI).
 //!
 //! Subcommands: `link`, `rotate`, `unlink`, `status`.
@@ -20,6 +22,8 @@ use console::style;
 use nexus_core::api::{InferenceTokenIssueRequest, NexusClient, ProfileCeiling};
 use nexus_core::auth::{require_token, ProjectTokenEntry, ProjectTokenStore, PROJECT_TOKEN_ENV};
 use nexus_core::config::{self, ProjectConfig, ProjectInfo};
+
+use super::enc_env::{self, Setting};
 
 /// Name of the gitignored workspace secrets file that exposes the token.
 const ENV_LOCAL_FILE: &str = ".env.nexus.local";
@@ -89,7 +93,12 @@ pub async fn link(
     // Persist to the canonical store and expose to the workspace.
     persist_token(&project.id, &issued, &runtime, None)?;
     let workspace = std::env::current_dir()?;
-    sync_env_token(&workspace, issued.token.expose())?;
+    let store_only = Setting::fetch(&client, &project.id, &workspace)
+        .await
+        .encrypted();
+    if !store_only {
+        sync_env_token(&workspace, issued.token.expose())?;
+    }
     // Last: a failure before this keeps the old link with its old token,
     // never the new project with the old project's token.
     ensure_workspace_linked(&project.id, &project.name, &project.slug)?;
@@ -100,11 +109,15 @@ pub async fn link(
         style("OK").bold().green()
     );
     print_token_summary(&issued.token_prefix, &runtime, issued.expires_at.as_deref());
-    println!(
-        "   Exposed as {} in {} (gitignored).",
-        style(PROJECT_TOKEN_ENV).bold(),
-        style(ENV_LOCAL_FILE).dim()
-    );
+    if store_only {
+        print_store_only();
+    } else {
+        println!(
+            "   Exposed as {} in {} (gitignored).",
+            style(PROJECT_TOKEN_ENV).bold(),
+            style(ENV_LOCAL_FILE).dim()
+        );
+    }
 
     Ok(())
 }
@@ -125,6 +138,9 @@ pub async fn rotate(api_url: &str, project_id: Option<&str>, finalize: bool) -> 
 
     let workspace = std::env::current_dir()?;
     let owns_workspace = workspace_linked_to(&workspace, &project_id)?;
+    let store_only = Setting::fetch(&client, &project_id, &workspace)
+        .await
+        .encrypted();
 
     if finalize {
         if let Some(prev_id) = current.previous_token_id.clone() {
@@ -132,6 +148,7 @@ pub async fn rotate(api_url: &str, project_id: Option<&str>, finalize: bool) -> 
             // previous token while `.env.nexus.local` still holds it would
             // cut this workspace off.
             if owns_workspace
+                && !store_only
                 && workspace_env_token(&workspace)?.is_some_and(|t| t != current.token)
             {
                 anyhow::bail!(
@@ -170,6 +187,7 @@ pub async fn rotate(api_url: &str, project_id: Option<&str>, finalize: bool) -> 
     // record of the token before it, which then could never be revoked.
     if current.previous_token_id.is_some() {
         if owns_workspace
+            && !store_only
             && workspace_needs_sync(workspace_env_token(&workspace)?.as_deref(), &current.token)
         {
             // The last rotation could not update the workspace (wrong or
@@ -212,7 +230,9 @@ pub async fn rotate(api_url: &str, project_id: Option<&str>, finalize: bool) -> 
         &runtime,
         Some(current.token_id.clone()),
     )?;
-    if owns_workspace {
+    if owns_workspace && store_only {
+        print_store_only();
+    } else if owns_workspace {
         sync_env_token(&workspace, issued.token.expose())?;
     } else {
         print_workspace_skipped(&project_id);
@@ -546,6 +566,7 @@ fn ensure_workspace_linked(id: &str, name: &str, slug: &str) -> anyhow::Result<(
         name: name.to_string(),
         slug: slug.to_string(),
         agent_owner: None,
+        env_secrets: None,
         run_target: None,
         start_gate: None,
     });
@@ -759,6 +780,15 @@ fn print_workspace_skipped(project_id: &str) {
         "   {} This workspace is not linked to project {}; its {ENV_LOCAL_FILE} was left unchanged.",
         style("--").bold().yellow(),
         style(project_id).dim()
+    );
+}
+
+fn print_store_only() {
+    println!(
+        "   {} This workspace uses {}: the token stays in the token store, and {} exports it.",
+        style("i").bold().blue(),
+        enc_env::FILE,
+        style("nexus run").bold()
     );
 }
 

@@ -317,6 +317,8 @@ pub struct Backend {
     pub fork: Option<(&'static str, &'static str)>,
     /// `af_export.start_gate`; `None` leaves it out (an older backend).
     pub start_gate: Option<serde_json::Value>,
+    /// `af_export.env_secrets`; `None` leaves it out (an older backend).
+    pub env_secrets: Option<&'static str>,
     /// `project.git_config`; `None` leaves it out.
     pub git_config: Option<serde_json::Value>,
 }
@@ -335,6 +337,7 @@ impl Default for Backend {
             git_exclude: vec![],
             fork: None,
             start_gate: None,
+            env_secrets: None,
             git_config: None,
         }
     }
@@ -371,6 +374,9 @@ impl Backend {
         }
         if let Some(gate) = &self.start_gate {
             af_export["start_gate"] = gate.clone();
+        }
+        if let Some(setting) = self.env_secrets {
+            af_export["env_secrets"] = json!(setting);
         }
         api.route("POST", "/api/mcp/agent-files#af_export", 200, af_export);
         let skills: Vec<_> = self

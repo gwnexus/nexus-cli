@@ -27,6 +27,7 @@ use nexus_core::api::NexusClient;
 use nexus_core::auth::{mask_token, resolve_token};
 use nexus_core::config;
 
+use super::enc_env;
 use super::env_filter::{self, EnvFilter, Verdict};
 use super::git;
 use super::preflight::{cmd_version, print_check, CheckResult};
@@ -396,6 +397,8 @@ pub async fn run(
     // Code-signal report (at most once per 24 h), sent in the background
     // while the rest of the launch is prepared; awaited before the checks.
     let mut code_report = None;
+    // Where the operator's env values come from, as this run's export says.
+    let mut secrets = None;
     // What this run's export says about the start gate.
     let mut gate_answer = super::start_gate::Answer::NotAsked;
     // Why the export did not answer: Nexus not reachable, or the token
@@ -428,6 +431,15 @@ pub async fn run(
                             af_export.export_warnings.unwrap_or_default(),
                         );
                         super::start_gate::record(&workspace, &project_id, &gate_answer)?;
+                        let setting = af_export.env_secrets.as_deref();
+                        config::update_env_secrets(Some(&workspace), &project_id, setting)
+                            .map_err(|e| {
+                                anyhow::anyhow!(
+                                    "agent start refused: the project's env_secrets setting could \
+                                     not be recorded in .nexus/config.toml ({e})"
+                                )
+                            })?;
+                        secrets = Some(enc_env::Setting::parse(setting));
                         plugin_requirements = af_export.claude_plugin_requirements;
                         for (k, v) in af_export.plugin_env {
                             plugin_env.insert(k, v);
@@ -530,7 +542,38 @@ pub async fn run(
     }
 
     // ── 3. Load .env.nexus.local (secrets override plugin defaults) ─────────
-    let secrets_map = untracked_env_file(&workspace.join(".env.nexus.local"));
+    // For a project set to encrypted env files, that file replaces it. Only
+    // its names are known until the values are decrypted in step 6.5.
+    let secrets = secrets.unwrap_or_else(|| enc_env::Setting::recorded(&workspace, &gate_project));
+    let encrypted = secrets.encrypted();
+    if let Some(note) = enc_env::unused_note(&workspace, secrets) {
+        println!("   {} {note}", style("i").bold().blue());
+    }
+    let enc = match enc_env::inspect(&workspace, secrets) {
+        Ok(enc) => enc,
+        Err(e) if dry_run => {
+            let row = CheckResult::Fail(format!("{e:#}"));
+            print_check("Encrypted env", &row);
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    let secrets_map = match &enc {
+        Some(enc) => enc
+            .names
+            .iter()
+            .map(|k| (k.clone(), String::new()))
+            .collect(),
+        None if encrypted => HashMap::new(),
+        None => untracked_env_file(&workspace.join(".env.nexus.local")),
+    };
+    if encrypted && workspace.join(".env.nexus.local").exists() {
+        println!(
+            "   {} .env.nexus.local is ignored: this project uses {}",
+            style("i").bold().blue(),
+            enc_env::FILE
+        );
+    }
     for (k, v) in &secrets_map {
         plugin_env.insert(k.clone(), v.clone());
     }
@@ -550,23 +593,75 @@ pub async fn run(
             skipped.push(key.clone());
         } else {
             let from_user = secrets_map.get(key) == Some(value);
-            let source = if from_user {
-                ".env.nexus.local"
+            let (source, mode, verdict) = if encrypted && secrets_map.contains_key(key) {
+                let verdict = enc_env::verdict(&filter, key, value);
+                (enc_env::FILE, enc_env::MODE, verdict)
             } else {
-                ".nexus/env"
+                let source = if from_user {
+                    ".env.nexus.local"
+                } else {
+                    ".nexus/env"
+                };
+                let verdict = filter.verdict(key, value, from_user);
+                (source, env_filter::MODE, verdict)
             };
-            let verdict = filter.verdict(key, value, from_user);
             match verdict {
                 Verdict::Refused(reason) => eprintln!(
                     "  \x1b[33mwarning:\x1b[0m skipping env var '{}' from {}: {}",
                     key, source, reason
                 ),
+                // Reported by `enc_env::not_allowed`.
+                Verdict::NotAllowed if source == enc_env::FILE => {}
                 Verdict::NotAllowed => not_allowed.push(key),
                 Verdict::Allowed => {}
             }
-            if verdict.exported(env_filter::MODE) {
+            if verdict.exported(mode) {
                 to_inject.push((key.clone(), value.clone(), source));
             }
+        }
+    }
+    if encrypted {
+        // `nexus project` keeps the token out of the workspace here.
+        use nexus_core::auth::{ProjectTokenStore, PROJECT_TOKEN_ENV};
+        to_inject.retain(|(k, _, _)| k != PROJECT_TOKEN_ENV);
+        if env::var_os(PROJECT_TOKEN_ENV).is_none() {
+            match ProjectTokenStore::load() {
+                Ok(store) => to_inject.extend(store.get(&gate_project).map(|e| {
+                    (
+                        PROJECT_TOKEN_ENV.to_string(),
+                        e.token.clone(),
+                        "project token store",
+                    )
+                })),
+                Err(e) => print_check(
+                    "Project token",
+                    &CheckResult::Warn(format!("the token store cannot be read: {e}")),
+                ),
+            }
+        }
+    }
+    let needs_decrypt = to_inject.iter().any(|(_, _, s)| *s == enc_env::FILE);
+    if let Some(enc) = &enc {
+        report.extra.insert(
+            "encrypted_env".into(),
+            serde_json::json!({ "file": enc_env::FILE, "names": enc.names }),
+        );
+        if let Some(row) = enc_env::not_allowed(&filter, enc) {
+            print_check("Encrypted env", &row);
+        }
+        if dry_run {
+            let row = match enc_env::check_sops() {
+                Err(e) if needs_decrypt => CheckResult::Fail(e.to_string()),
+                _ => CheckResult::Pass(format!(
+                    "{} name(s) in {}, values not checked",
+                    enc.names.len(),
+                    enc_env::FILE
+                )),
+            };
+            print_check("Encrypted env", &row);
+        } else if needs_decrypt {
+            // Known now: do not prepare a start that cannot succeed.
+            enc_env::check_sops()?;
         }
     }
     let env_report = filter.report(not_allowed);
@@ -935,6 +1030,7 @@ pub async fn run(
             countdown_secs,
             account,
             &gh_outcome,
+            secrets,
             billing_row,
             workspace_row,
             devbox_row,
@@ -947,6 +1043,25 @@ pub async fn run(
         .await?;
         if !should_continue {
             return Ok(());
+        }
+    }
+
+    // ── 6.5. Decrypt the encrypted env file ──────────────────────────────────
+    // As late as possible, so a start that a check stops asks for no PIN,
+    // and before anything of the workspace changes.
+    if let Some(enc) = enc.as_ref().filter(|_| needs_decrypt) {
+        println!("   Decrypting {} ...", style(enc_env::FILE).bold());
+        let mut values = enc_env::decrypt(&workspace, enc)?;
+        for (key, value, source) in &mut to_inject {
+            if *source != enc_env::FILE {
+                continue;
+            }
+            *value = values
+                .remove(key)
+                .ok_or_else(|| anyhow::anyhow!("{} has no {key} once decrypted", enc_env::FILE))?;
+            if let Verdict::Refused(reason) = enc_env::verdict(&filter, key, value) {
+                anyhow::bail!("{key} from {}: {reason}", enc_env::FILE);
+            }
         }
     }
     if let Some((name, super::zellij_guard::SessionStart::FreshAfterDelete)) = session_start {
@@ -1226,6 +1341,9 @@ fn env_display_value(key: &str, value: &str) -> String {
 /// Like [`env_display_value`]; every value from the secrets file
 /// `.env.nexus.local` is masked, whatever its key.
 fn env_display_value_from(key: &str, value: &str, source: &str) -> String {
+    if source == enc_env::FILE {
+        return "(encrypted)".into();
+    }
     let upper = key.to_ascii_uppercase();
     let secret = source == ".env.nexus.local"
         || ["TOKEN", "SECRET", "PASSWORD", "KEY", "AUTH", "CREDENTIAL"]
@@ -2253,6 +2371,7 @@ async fn run_prelaunch_checks(
     countdown_secs: u64,
     account: Option<&str>,
     gh_outcome: &GhOutcome,
+    secrets: enc_env::Setting,
     billing_row: CheckResult,
     workspace_row: CheckResult,
     devbox_row: Option<CheckResult>,
@@ -2436,6 +2555,7 @@ async fn run_prelaunch_checks(
         linked_project_id.as_deref(),
         workspace,
         false,
+        secrets,
     )
     .await
     {
@@ -3380,6 +3500,9 @@ pub(crate) fn refused_env_var(key: &str, value: &str, from_user: bool) -> Option
     {
         return Some("variable controls code loading, network trust or credentials");
     }
+    if !from_user && upper == super::plugin_env::TRUSTED_SENTRY_HOSTS_ENV {
+        return Some("only the operator decides which hosts get the Sentry token");
+    }
     if !from_user && (upper.starts_with("ANTHROPIC_") || upper.ends_with("_BASE_URL")) {
         return Some(
             "model endpoint and credential variables are only taken from .env.nexus.local",
@@ -3402,10 +3525,13 @@ fn untracked_env_file(path: &Path) -> HashMap<String, String> {
 }
 
 pub(crate) fn parse_env_file(path: &Path) -> HashMap<String, String> {
+    fs::read_to_string(path)
+        .map(|text| parse_env_text(&text))
+        .unwrap_or_default()
+}
+
+pub(crate) fn parse_env_text(content: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let Ok(content) = fs::read_to_string(path) else {
-        return map;
-    };
     for line in content.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {

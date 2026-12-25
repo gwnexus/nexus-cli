@@ -5,18 +5,20 @@
 //! variables and settings the project's plugins need. It is called without
 //! `env_keys`: no local variable name leaves the machine. Which variables are
 //! set is decided here, against the process environment and the env files
-//! `nexus run` exports (`.nexus/env`, `.env.nexus.local`; untracked only).
+//! `nexus run` exports (`.nexus/env`, `.env.nexus.local`; untracked only). Of
+//! an encrypted env file only the names are read, never the values.
 //!
 //! The optional Sentry live check sends the local `SENTRY_ACCESS_TOKEN` to
 //! the Sentry API, never to the Nexus API, and only to `sentry.io`,
 //! `*.sentry.io` or a host the operator lists in `NEXUS_TRUSTED_SENTRY_HOSTS`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
 use nexus_core::api::{McpPreflightResponse, NexusClient, SentryDevTool};
 
+use super::enc_env::{self, Setting};
 use super::env_filter::{self, EnvFilter};
 use super::preflight::CheckResult;
 
@@ -33,21 +35,68 @@ fn clean(text: &str, max: usize) -> String {
     console::truncate_str(&super::dispatch_listen::flatten(text), max, "…").to_string()
 }
 
-/// Values of the env files `nexus run` exports, without git-tracked files.
-fn env_file_values(workspace: &Path) -> HashMap<String, String> {
-    let mut values = HashMap::new();
+/// What the env files `nexus run` exports hold.
+#[derive(Debug, Default)]
+pub(crate) struct EnvFiles {
+    values: HashMap<String, String>,
+    /// Names from the encrypted env file; only `nexus run` reads the values.
+    encrypted: BTreeSet<String>,
+    /// The operator's file of this workspace.
+    file: &'static str,
+}
+
+/// How a variable is set locally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Local {
+    Set,
+    Encrypted,
+    Unset,
+}
+
+impl EnvFiles {
+    fn local(&self, name: &str) -> Local {
+        if local_value(name, &self.values).is_some() {
+            Local::Set
+        } else if self.encrypted.contains(name) && std::env::var_os(name).is_none() {
+            Local::Encrypted
+        } else {
+            Local::Unset
+        }
+    }
+}
+
+/// The env files `nexus run` exports, without git-tracked files. A variable
+/// `nexus run` keeps from the agent is not set for it.
+fn env_files(workspace: &Path, secrets: Setting) -> EnvFiles {
     let filter = EnvFilter::load(workspace);
+    let encrypted = secrets.encrypted();
+    let mut out = EnvFiles {
+        file: if encrypted {
+            enc_env::FILE
+        } else {
+            ".env.nexus.local"
+        },
+        ..EnvFiles::default()
+    };
     for (rel, from_user) in [(".nexus/env", false), (".env.nexus.local", true)] {
         let path = workspace.join(rel);
-        if !path.is_file() || nexus_core::config::trust::is_git_tracked(&path) {
+        if (from_user && encrypted)
+            || !path.is_file()
+            || nexus_core::config::trust::is_git_tracked(&path)
+        {
             continue;
         }
         let mut vars = super::run::parse_env_file(&path);
-        // A variable `nexus run` keeps from the agent is not set for it.
         vars.retain(|k, v| filter.verdict(k, v, from_user).exported(env_filter::MODE));
-        values.extend(vars);
+        out.values.extend(vars);
     }
-    values
+    if let Ok(Some(enc)) = enc_env::inspect(workspace, secrets) {
+        out.encrypted = enc.names;
+        out.values.retain(|k, _| !out.encrypted.contains(k));
+        out.encrypted
+            .retain(|k| enc_env::verdict(&filter, k, "").exported(enc_env::MODE));
+    }
+    out
 }
 
 /// The local value of `name`: the process environment first (it wins in
@@ -60,11 +109,12 @@ fn local_value(name: &str, files: &HashMap<String, String>) -> Option<String> {
 }
 
 /// One check line per plugin variable and setting, decided locally. `set`
-/// tells whether a variable has a local value. Hubs before 0.20.0 report no
+/// tells how a variable is set here, `file` is where to add one. Hubs before 0.20.0 report no
 /// checks: one WARN line.
 pub(crate) fn evaluate(
     resp: &McpPreflightResponse,
-    set: impl Fn(&str) -> bool,
+    file: &str,
+    set: impl Fn(&str) -> Local,
 ) -> Vec<CheckResult> {
     let Some(checks) = &resp.checks else {
         return vec![CheckResult::Warn(
@@ -75,9 +125,18 @@ pub(crate) fn evaluate(
     let mut out = Vec::new();
     for c in checks {
         let what = format!("{} ({})", c.env_var, c.plugin);
-        if set(&c.env_var) {
-            out.push(CheckResult::Pass(format!("{what} set")));
-            continue;
+        match set(&c.env_var) {
+            Local::Set => {
+                out.push(CheckResult::Pass(format!("{what} set")));
+                continue;
+            }
+            Local::Encrypted => {
+                out.push(CheckResult::Pass(format!(
+                    "{what} set in the encrypted file, value not checked"
+                )));
+                continue;
+            }
+            Local::Unset => {}
         }
         let scopes = sentry
             .filter(|s| s.token_env == c.env_var && !s.required_scopes.is_empty())
@@ -88,7 +147,7 @@ pub(crate) fn evaluate(
         } else {
             " and to [env] allow in .nexus/config.toml"
         };
-        let msg = format!("{what} not set{scopes} -- add it to .env.nexus.local{allow}");
+        let msg = format!("{what} not set{scopes} -- add it to {file}{allow}");
         out.push(if c.required {
             CheckResult::Fail(msg)
         } else {
@@ -206,7 +265,7 @@ async fn probe(url: reqwest::Url, token: &str) -> Result<u16, String> {
 /// developer tool.
 pub(crate) async fn sentry_live(
     sentry: Option<&SentryDevTool>,
-    files: &HashMap<String, String>,
+    files: &EnvFiles,
 ) -> Option<CheckResult> {
     let s = sentry?;
     let Some(org) = s.organization_slug.as_deref().filter(|o| !o.is_empty()) else {
@@ -222,7 +281,13 @@ pub(crate) async fn sentry_live(
             clean(&s.token_env, 60)
         )));
     }
-    let Some(token) = local_value(&s.token_env, files) else {
+    if files.local(&s.token_env) == Local::Encrypted {
+        return Some(CheckResult::Warn(format!(
+            "Sentry live check skipped: {} is set in the encrypted file, value not checked",
+            s.token_env
+        )));
+    }
+    let Some(token) = local_value(&s.token_env, &files.values) else {
         return Some(CheckResult::Warn(format!(
             "Sentry live check skipped: {} not set",
             s.token_env
@@ -252,6 +317,7 @@ pub(crate) async fn checks(
     project_id: Option<&str>,
     workspace: &Path,
     live: bool,
+    secrets: Setting,
 ) -> Vec<(&'static str, CheckResult)> {
     let (Some(token), Some(project_id)) = (token, project_id) else {
         return vec![(
@@ -277,12 +343,15 @@ pub(crate) async fn checks(
             )];
         }
     };
-    let files = env_file_values(workspace);
+    let files = env_files(workspace, secrets);
     let mut out: Vec<(&'static str, CheckResult)> =
-        evaluate(&resp, |name| local_value(name, &files).is_some())
+        evaluate(&resp, files.file, |name| files.local(name))
             .into_iter()
             .map(|c| ("plugin-env", c))
             .collect();
+    if let Err(e) = enc_env::inspect(workspace, secrets) {
+        out.push(("plugin-env", CheckResult::Fail(format!("{e:#}"))));
+    }
     if live {
         let sentry = resp.dev_tools.as_ref().and_then(|d| d.sentry.as_ref());
         if let Some(c) = sentry_live(sentry, &files).await {
@@ -295,6 +364,8 @@ pub(crate) async fn checks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const F: &str = ".env.nexus.local";
 
     #[test]
     fn test_sentry_token_env_allowed() {
@@ -341,7 +412,7 @@ mod tests {
 
     #[test]
     fn test_older_hub_without_checks_warns() {
-        let out = evaluate(&resp(None), |_| true);
+        let out = evaluate(&resp(None), F, |_| Local::Set);
         assert_eq!(out.len(), 1);
         assert!(out[0].is_warn());
         assert!(out[0].message().contains("does not report plugin checks"));
@@ -349,7 +420,7 @@ mod tests {
 
     #[test]
     fn test_project_without_plugin_variables_passes() {
-        let out = evaluate(&resp(Some(vec![])), |_| false);
+        let out = evaluate(&resp(Some(vec![])), F, |_| Local::Unset);
         assert_eq!(out.len(), 1);
         assert!(matches!(out[0], CheckResult::Pass(_)));
     }
@@ -363,13 +434,16 @@ mod tests {
         r.dev_tools = Some(DevTools {
             sentry: Some(sentry("sentry.io")),
         });
-        let out = evaluate(&r, |_| false);
+        let out = evaluate(&r, F, |_| Local::Unset);
         assert!(out[0].is_fail());
         assert!(out[0].message().contains("SENTRY_ACCESS_TOKEN"));
         assert!(out[0].message().contains("org:read, event:read"));
         assert!(out[1].is_warn());
         // Decided locally: the hub's "missing" does not count once set.
-        let out = evaluate(&r, |n| n == "SENTRY_ACCESS_TOKEN");
+        let out = evaluate(&r, F, |n| match n {
+            "SENTRY_ACCESS_TOKEN" => Local::Set,
+            _ => Local::Unset,
+        });
         assert!(matches!(out[0], CheckResult::Pass(_)));
     }
 
@@ -396,7 +470,7 @@ mod tests {
                 message: None,
             },
         ]);
-        let out = evaluate(&r, |_| false);
+        let out = evaluate(&r, F, |_| Local::Unset);
         assert!(out[0].is_fail());
         assert!(out[1].is_fail());
         assert!(out[1].message().contains("is not allowed"));
@@ -415,24 +489,30 @@ mod tests {
         .unwrap();
         let local = dir.path().join(".env.nexus.local");
         std::fs::write(&local, "NODE_OPTIONS=x\nSENTRY_X=x\n").unwrap();
-        let files = env_file_values(dir.path());
+        let files = env_files(dir.path(), Setting::Plain).values;
         let mut names: Vec<_> = files.keys().map(String::as_str).collect();
         names.sort_unstable();
         assert_eq!(names, ["HEADROOM_MODE", "SENTRY_X"]);
         // From the operator's own file the same name counts.
         std::fs::write(&local, "ANTHROPIC_API_KEY=x\n").unwrap();
-        assert!(env_file_values(dir.path()).contains_key("ANTHROPIC_API_KEY"));
+        assert!(env_files(dir.path(), Setting::Plain)
+            .values
+            .contains_key("ANTHROPIC_API_KEY"));
     }
 
     #[test]
     fn test_output_never_contains_values() {
-        let files: HashMap<String, String> = [(
+        let values: HashMap<String, String> = [(
             "SENTRY_ACCESS_TOKEN".to_string(),
             "sntrys_secret_value".to_string(),
         )]
         .into();
+        let files = EnvFiles {
+            values,
+            ..EnvFiles::default()
+        };
         let r = resp(Some(vec![check("SENTRY_ACCESS_TOKEN", true)]));
-        let out = evaluate(&r, |n| local_value(n, &files).is_some());
+        let out = evaluate(&r, F, |n| files.local(n));
         assert!(out
             .iter()
             .all(|c| !c.message().contains("sntrys_secret_value")));
@@ -493,8 +573,12 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let host = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let files: HashMap<String, String> =
+        let values: HashMap<String, String> =
             [("SENTRY_ACCESS_TOKEN".to_string(), "tok".to_string())].into();
+        let files = EnvFiles {
+            values,
+            ..EnvFiles::default()
+        };
         let out = sentry_live(Some(&sentry(&host)), &files).await.unwrap();
         assert!(out.is_warn());
         assert!(out.message().contains("not trusted locally"));
@@ -506,7 +590,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_live_check_skips_without_token_or_org() {
-        let files = HashMap::new();
+        let files = EnvFiles::default();
         let mut s = sentry("sentry.io");
         s.token_env = "SENTRY_NEXUS_TEST_TOKEN_UNSET_42".into();
         let out = sentry_live(Some(&s), &files).await.unwrap();

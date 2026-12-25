@@ -10,6 +10,7 @@
 use console::style;
 use nexus_core::api::NexusClient;
 
+use super::enc_env::Setting;
 use super::machine::{exit_code, JsonOut, Report};
 use super::start_gate::Answer;
 use nexus_core::auth::{mask_token, resolve_token};
@@ -378,9 +379,22 @@ pub async fn run(api_url: &str, live: bool, json: bool) -> anyhow::Result<()> {
         .ok()
         .flatten()
         .map(|p| p.id);
-    let plugin_checks =
-        super::plugin_env::checks(api_url, token.as_deref(), project_id.as_deref(), &cwd, live)
-            .await;
+    let secrets = match (
+        project_id.as_deref(),
+        NexusClient::new(api_url, token.clone()),
+    ) {
+        (Some(id), Ok(client)) => Setting::fetch(&client, id, &cwd).await,
+        (id, _) => Setting::recorded(&cwd, id.unwrap_or_default()),
+    };
+    let plugin_checks = super::plugin_env::checks(
+        api_url,
+        token.as_deref(),
+        project_id.as_deref(),
+        &cwd,
+        live,
+        secrets,
+    )
+    .await;
     for (label, c) in &plugin_checks {
         print_check(label, c);
     }

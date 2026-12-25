@@ -458,6 +458,11 @@ pub struct ProjectInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_owner: Option<String>,
 
+    /// Cached `af_export.env_secrets`, refreshed by `nexus pull` and
+    /// `nexus run`, so a start without the backend uses the last answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_secrets: Option<String>,
+
     /// Cached `af_export.run_target` (what `nexus run` starts), refreshed by
     /// `nexus pull`, so `nexus run --no-db` resolves the same start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -866,6 +871,26 @@ pub fn update_start_gate(
         return Ok(false);
     }
     project.start_gate = start_gate.cloned();
+    save_project_config(from, &pc)?;
+    Ok(true)
+}
+
+/// Cache `env_secrets` like [`update_start_gate`] caches the gate.
+pub fn update_env_secrets(
+    from: Option<&std::path::Path>,
+    project_id: &str,
+    env_secrets: Option<&str>,
+) -> Result<bool, Error> {
+    let Some(mut pc) = load_project_config(from)? else {
+        return Ok(false);
+    };
+    let Some(project) = pc.project.as_mut() else {
+        return Ok(false);
+    };
+    if project.id != project_id || project.env_secrets.as_deref() == env_secrets {
+        return Ok(false);
+    }
+    project.env_secrets = env_secrets.map(str::to_string);
     save_project_config(from, &pc)?;
     Ok(true)
 }

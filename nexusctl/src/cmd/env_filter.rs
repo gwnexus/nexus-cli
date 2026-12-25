@@ -40,7 +40,6 @@ pub(crate) enum Mode {
     /// Exported, with a warning that names it.
     Warn,
     /// Not exported, with the same warning.
-    #[allow(dead_code)] // the mode of the release after the transition
     Enforce,
 }
 
@@ -161,7 +160,14 @@ impl EnvFilter {
 
     /// The report for the env files of `workspace` and the platform's
     /// `platform` variables, as `nexus run` would see them in this shell.
-    pub fn inspect(&self, workspace: &Path, platform: &HashMap<String, String>) -> Report {
+    /// With `encrypted` the operator's file is out of use; the names of the
+    /// encrypted one are reported by [`super::enc_env::not_allowed`].
+    pub fn inspect(
+        &self,
+        workspace: &Path,
+        platform: &HashMap<String, String>,
+        encrypted: bool,
+    ) -> Report {
         let mut vars: HashMap<String, (String, bool)> = HashMap::new();
         let mut add = |map: HashMap<String, String>, from_user: bool| {
             vars.extend(map.into_iter().map(|(k, v)| (k, (v, from_user))));
@@ -169,7 +175,9 @@ impl EnvFilter {
         let root = super::run::resolve_agentic_root(workspace);
         add(read_untracked(&workspace.join(root).join("env")), false);
         add(platform.clone(), false);
-        add(read_untracked(&workspace.join(".env.nexus.local")), true);
+        if !encrypted {
+            add(read_untracked(&workspace.join(".env.nexus.local")), true);
+        }
         let dropped = vars
             .iter()
             .filter(|(k, _)| std::env::var(k).is_err())

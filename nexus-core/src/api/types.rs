@@ -493,6 +493,10 @@ pub struct AgentFileExportResponse {
     /// older backends; then nothing is gated.
     #[serde(default)]
     pub start_gate: Option<StartGate>,
+    /// Where `nexus run` reads the operator's env values (`policy.env_secrets`):
+    /// `plain` or `sops`. `None` on older backends, which means `plain`.
+    #[serde(default)]
+    pub env_secrets: Option<String>,
     /// Per-caller workspace layout. Rendered for the calling user, so it is written to a
     /// git-excluded path and never committed. When present,
     /// `run_target.layout` points to `claude_workspace.path`.
