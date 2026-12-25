@@ -451,8 +451,8 @@ fn classify_gh_verify_output(
 ///   profile being seeded has no login yet.
 /// - `"env:<VAR>"`: only that named environment variable.
 /// - `"prompt"`: never; the profile is seeded only by `nexus git login`.
-/// - `"auto"` (or anything else, defensively): keyring first, then
-///   `GH_TOKEN`, then `GITHUB_TOKEN`.
+/// - `"auto"` (or anything else, defensively): keyring first, then the
+///   variables `gh` reads for this host (see [`token_vars`]).
 ///
 /// The token is returned to the caller for one-time use (verification,
 /// then `gh auth login --with-token`); it is never logged, printed, or
@@ -460,6 +460,7 @@ fn classify_gh_verify_output(
 pub fn resolve_gh_seed_token(source: &str, host: &str, user: Option<&str>) -> Option<String> {
     resolve_gh_seed_token_with(
         source,
+        host,
         || keyring_token(host, user),
         |var| std::env::var(var).ok().filter(|v| !v.is_empty()),
     )
@@ -472,6 +473,7 @@ pub fn resolve_gh_seed_token(source: &str, host: &str, user: Option<&str>) -> Op
 /// env vars.
 fn resolve_gh_seed_token_with(
     source: &str,
+    host: &str,
     try_keyring: impl Fn() -> Option<String>,
     try_env: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
@@ -479,9 +481,18 @@ fn resolve_gh_seed_token_with(
         "prompt" => None,
         "keyring" => try_keyring(),
         s if s.starts_with("env:") => s.strip_prefix("env:").and_then(&try_env),
-        _ => try_keyring()
-            .or_else(|| try_env("GH_TOKEN"))
-            .or_else(|| try_env("GITHUB_TOKEN")),
+        _ => try_keyring().or_else(|| token_vars(host).iter().find_map(|v| try_env(v))),
+    }
+}
+
+/// The token variables `gh` reads for `host`, in its order. An Enterprise
+/// Server has its own pair, so a github.com token is never sent there.
+fn token_vars(host: &str) -> [&'static str; 2] {
+    let host = host.to_ascii_lowercase();
+    if host == "github.com" || host.ends_with(".ghe.com") {
+        ["GH_TOKEN", "GITHUB_TOKEN"]
+    } else {
+        ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]
     }
 }
 
@@ -520,14 +531,12 @@ fn keyring_token_command(host: &str, user: Option<&str>) -> Command {
 }
 
 /// Verify a candidate seed token by asking `gh` who it belongs to, without
-/// touching any profile directory (`GH_TOKEN` is passed only to this one
+/// touching any profile directory (the token is passed only to this one
 /// child process's environment, never our own). Returns the resolved
 /// login, or `None` if the token is invalid or the call fails. The token
 /// itself is never logged.
 pub fn verify_gh_seed_token(token: &str, host: &str) -> Option<String> {
-    without_token_env(Command::new("gh"))
-        .env("GH_TOKEN", token)
-        .args(["api", "user", "--jq", ".login", "--hostname", host])
+    verify_token_command(token, host)
         .output()
         .ok()
         .and_then(|o| {
@@ -542,6 +551,13 @@ pub fn verify_gh_seed_token(token: &str, host: &str) -> Option<String> {
                 None
             }
         })
+}
+
+fn verify_token_command(token: &str, host: &str) -> Command {
+    let mut cmd = without_token_env(Command::new("gh"));
+    cmd.env(token_vars(host)[0], token)
+        .args(["api", "user", "--jq", ".login", "--hostname", host]);
+    cmd
 }
 
 /// Write `token` into `profile_dir`'s own gh config via `gh auth login
@@ -819,6 +835,7 @@ mod tests {
     fn test_resolve_seed_token_keyring_source_uses_only_keyring() {
         let token = resolve_gh_seed_token_with(
             "keyring",
+            "github.com",
             || Some("keyring-token".to_string()),
             |_| Some("env-token".to_string()),
         );
@@ -829,8 +846,12 @@ mod tests {
     fn test_resolve_seed_token_keyring_source_none_if_keyring_empty() {
         // Must not silently fall back to env vars when source is
         // explicitly "keyring".
-        let token =
-            resolve_gh_seed_token_with("keyring", || None, |_| Some("env-token".to_string()));
+        let token = resolve_gh_seed_token_with(
+            "keyring",
+            "github.com",
+            || None,
+            |_| Some("env-token".to_string()),
+        );
         assert_eq!(token, None);
     }
 
@@ -838,6 +859,7 @@ mod tests {
     fn test_resolve_seed_token_env_source_reads_named_var_only() {
         let token = resolve_gh_seed_token_with(
             "env:MY_CUSTOM_TOKEN_VAR",
+            "github.com",
             || Some("keyring-token".to_string()),
             |var| {
                 assert_eq!(var, "MY_CUSTOM_TOKEN_VAR");
@@ -851,6 +873,7 @@ mod tests {
     fn test_resolve_seed_token_env_source_none_if_var_unset() {
         let token = resolve_gh_seed_token_with(
             "env:MISSING_VAR",
+            "github.com",
             || Some("keyring-token".to_string()),
             |_| None,
         );
@@ -861,6 +884,7 @@ mod tests {
     fn test_resolve_seed_token_auto_prefers_keyring() {
         let token = resolve_gh_seed_token_with(
             "auto",
+            "github.com",
             || Some("keyring-token".to_string()),
             |_| Some("gh-token".to_string()),
         );
@@ -871,6 +895,7 @@ mod tests {
     fn test_resolve_seed_token_auto_falls_back_to_gh_token() {
         let token = resolve_gh_seed_token_with(
             "auto",
+            "github.com",
             || None,
             |var| {
                 if var == "GH_TOKEN" {
@@ -887,6 +912,7 @@ mod tests {
     fn test_resolve_seed_token_auto_falls_back_to_github_token_last() {
         let token = resolve_gh_seed_token_with(
             "auto",
+            "github.com",
             || None,
             |var| {
                 if var == "GITHUB_TOKEN" {
@@ -900,8 +926,29 @@ mod tests {
     }
 
     #[test]
+    fn test_enterprise_host_uses_its_own_token_variables() {
+        let env = |var: &str| Some(var.to_string());
+        for (host, var) in [
+            ("github.com", "GH_TOKEN"),
+            ("GitHub.com", "GH_TOKEN"),
+            ("tenant.ghe.com", "GH_TOKEN"),
+            ("ghe.example.com", "GH_ENTERPRISE_TOKEN"),
+        ] {
+            let seed = resolve_gh_seed_token_with("auto", host, || None, env);
+            assert_eq!(seed.as_deref(), Some(var), "{host}");
+            let cmd = verify_token_command("t", host);
+            let set: Vec<_> = cmd.get_envs().filter(|(_, v)| v.is_some()).collect();
+            assert_eq!(set, [(var.as_ref(), Some("t".as_ref()))], "{host}");
+        }
+        // A github.com token is not offered to another server.
+        let only_public = |var: &str| (var == "GH_TOKEN").then(|| "t".to_string());
+        let seed = resolve_gh_seed_token_with("auto", "ghe.example.com", || None, only_public);
+        assert_eq!(seed, None);
+    }
+
+    #[test]
     fn test_resolve_seed_token_auto_none_when_all_sources_empty() {
-        let token = resolve_gh_seed_token_with("auto", || None, |_| None);
+        let token = resolve_gh_seed_token_with("auto", "github.com", || None, |_| None);
         assert_eq!(token, None);
     }
 
@@ -909,6 +956,7 @@ mod tests {
     fn test_resolve_seed_token_prompt_source_never_looks_up() {
         let token = resolve_gh_seed_token_with(
             "prompt",
+            "github.com",
             || panic!("prompt must not read the keyring"),
             |_| panic!("prompt must not read env vars"),
         );
@@ -922,6 +970,7 @@ mod tests {
         // token at all.
         let token = resolve_gh_seed_token_with(
             "some-future-source-value",
+            "github.com",
             || Some("keyring-token".to_string()),
             |_| None,
         );

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`nexus run --tool` starts the tool it names.** With another tool than the project's, the zellij layout is not used (it would start the project's tool), and OpenCode started directly no longer needs Claude Code.
+- **`--account` wins over a `CLAUDE_CONFIG_DIR` from an env file.** One set in the shell still wins.
+- **GitHub profiles select the right account and server.** After a switch to an account that cannot be verified, `.nexus/gh.env` no longer keeps the previous account. For an Enterprise Server, only the Enterprise token variables are read, so a github.com token is never sent there. A `GH_HOST` for another server is removed when the project uses github.com.
 - **The installer builds the right version into the right place.** When a release has no binary for the platform, the source build uses the tag of that release and installs into the chosen directory; before, it built the default branch into cargo's own directory. It also stops when the binary cannot be written, checks for Rust 1.86, and says when another `nexus` comes first on `PATH`.
 - **`nexus upgrade` replaces the running binary** when its directory is writable, and exits non-zero when the installer fails.
 - **`nexus project` rejects an unusable `--expires`** instead of crashing on a non-ASCII unit or a number that is too large.
