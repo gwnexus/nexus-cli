@@ -16,7 +16,8 @@ fn an_unchanged_level_prints_json() {
         &path,
         200,
         json!({"project_id": PROJECT_ID, "project_level": "internal",
-               "effective_level": "internal", "can_write": true, "revision": "r1",
+               "effective_level": "internal",
+               "gateway_classification": "internal", "can_write": true, "revision": "r1",
                "levels": [{"value": "internal", "label": "Internal"}]}),
     );
     api.route(
