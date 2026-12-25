@@ -125,6 +125,8 @@ fn the_tool_gets_only_allowed_variables() {
         ".env.nexus.local",
         "FOO_SECRET=value-b\nMYAPP_KEY=value-c\nNODE_OPTIONS=value-d\nSHELL_TOKEN=value-e\n",
     );
+    let files = [".nexus/env", ".env.nexus.local"];
+    let before = files.map(|f| ws.read(f));
     for flag in ["--force", "--skip-checks"] {
         let out = ws.nexus_env(
             &api,
@@ -151,6 +153,8 @@ fn the_tool_gets_only_allowed_variables() {
         assert!(!out.all().contains("value-"), "{}", out.all());
         std::fs::remove_file(ws.home.join("env")).unwrap();
     }
+    // Left out of the environment, not out of the files.
+    assert_eq!(files.map(|f| ws.read(f)), before);
 }
 
 /// Input that arrives after the countdown belongs to the tool.

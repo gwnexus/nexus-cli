@@ -228,7 +228,8 @@ allow = ["MY_TOKEN", "MYAPP_*"]
 The list counts only while git does not track that file, and it never allows
 a variable from the refused group above. A variable outside the allow-list is
 not exported, and `nexus run` prints one warning with the names (never
-values); `nexus status` shows them without a start. A variable already set in the shell is not filtered. Older CLI versions drop the `[env]`
+values); `nexus status` shows them without a start. The files themselves are
+not changed. A variable already set in the shell is not filtered. Older CLI versions drop the `[env]`
 section when they rewrite `.nexus/config.toml`, so upgrade first.
 
 `.env.nexus.local` therefore holds the **nexus layer only**: what the Nexus
