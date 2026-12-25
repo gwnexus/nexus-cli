@@ -63,9 +63,11 @@ fn check_with(
         .collect()
 }
 
-/// A nixpkgs package name as `devbox add` takes it (`name` or `name@version`).
+/// A nixpkgs package name as `devbox add` takes it (`name` or `name@version`);
+/// a leading `-` would be read as an option.
 fn valid_package(pkg: &str) -> bool {
     !pkg.is_empty()
+        && !pkg.starts_with('-')
         && pkg
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | '+'))
