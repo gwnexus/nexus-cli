@@ -284,13 +284,18 @@ impl ClaudeProbe {
 /// cross-session inbox counts as available only for a tested version; the
 /// per-session socket is checked again at each delivery.
 pub(crate) fn probe_claude() -> ClaudeProbe {
-    let out = std::process::Command::new("claude")
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
+    let out = super::bounded::output(
+        std::process::Command::new("claude").arg("--version"),
+        super::claude_probe::VERSION_TIMEOUT,
+    );
     let text = match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        Ok(o) if o.status.success() => o.stdout.trim().to_string(),
+        Err(super::bounded::Failure::TimedOut) => {
+            return ClaudeProbe {
+                version: None,
+                inbox: Err("claude --version did not answer in time".into()),
+            }
+        }
         _ => {
             return ClaudeProbe {
                 version: None,

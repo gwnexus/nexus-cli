@@ -36,13 +36,14 @@
 //! reported per plugin and never blocks a pull or a launch.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use console::style;
 use nexus_core::api::ClaudeSettingsSpec;
+
+use super::bounded::Failure;
 
 use super::ccx::CcxLockPluginEntry;
 
@@ -120,52 +121,22 @@ impl ClaudeCli for SystemClaude {
     }
 
     fn run(&self, args: &[&str]) -> Result<CliOutput, String> {
-        let mut child = Command::new("claude")
-            .args(args)
-            .current_dir(&self.workspace)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("could not start claude: {e}"))?;
-        let mut stdout_pipe = child.stdout.take();
-        let mut stderr_pipe = child.stderr.take();
-        let out_reader = std::thread::spawn(move || {
-            let mut buf = String::new();
-            if let Some(p) = stdout_pipe.as_mut() {
-                let _ = p.read_to_string(&mut buf);
-            }
-            buf
-        });
-        let err_reader = std::thread::spawn(move || {
-            let mut buf = String::new();
-            if let Some(p) = stderr_pipe.as_mut() {
-                let _ = p.read_to_string(&mut buf);
-            }
-            buf
-        });
-        let start = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if start.elapsed() > COMMAND_TIMEOUT => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!(
-                        "claude {} timed out after {}s",
-                        args.first().copied().unwrap_or_default(),
-                        COMMAND_TIMEOUT.as_secs()
-                    ));
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                Err(e) => return Err(format!("waiting for claude failed: {e}")),
-            }
-        };
-        Ok(CliOutput {
-            success: status.success(),
-            stdout: out_reader.join().unwrap_or_default(),
-            stderr: err_reader.join().unwrap_or_default(),
-        })
+        let mut command = Command::new("claude");
+        command.args(args).current_dir(&self.workspace);
+        match super::bounded::output(&mut command, COMMAND_TIMEOUT) {
+            Ok(out) => Ok(CliOutput {
+                success: out.status.success(),
+                stdout: out.stdout,
+                stderr: out.stderr,
+            }),
+            Err(Failure::Start(e)) => Err(format!("could not start claude: {e}")),
+            Err(Failure::Wait(e)) => Err(format!("waiting for claude failed: {e}")),
+            Err(Failure::TimedOut) => Err(format!(
+                "claude {} timed out after {}s",
+                args.first().copied().unwrap_or_default(),
+                COMMAND_TIMEOUT.as_secs()
+            )),
+        }
     }
 }
 
