@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Building from source needs Rust 1.86.** The documentation said 1.85, but the locked dependencies already needed 1.86. CI now builds with the stated minimum.
 
+### Fixed
+- **`nexus run`: the countdown leaves the keyboard to the tool.** After the countdown the CLI kept reading input and could swallow the first key pressed in the started tool.
+- **`nexus run`: the plugin check looks at what the tool really gets.** A required variable that Nexus supplies for this start no longer counts as missing because the last `nexus pull` did not write it, and one the start leaves out no longer counts as set.
+- **`nexus run`: a Nexus that does not answer the Headroom request no longer stops the start.** It is a warning now; a refused token still fails the check.
+- **Helper programs cannot hold up a start.** Version checks and plugin commands have a time limit that also covers their output, so a background process that keeps the output open no longer blocks `nexus run`.
+- **`nexus run --dispatch-pane` works with a layout without tabs.** Its panes move into a first tab; before, the extended layout was one that Zellij rejects.
+- **`nexus import` no longer crashes on long directives with umlauts** or other characters outside ASCII.
+- **Actor profiles with quoted frontmatter values are read correctly.** `nexus actors import`, `validate` and `normalize` took the quotes as part of the value. `normalize` now quotes values where YAML needs it, and keeps a list at the start of the profile text.
+- **The cost summary of the local MCP server asks for the right session and reads the answer.** It used a filter and field names the usage API does not have, so it returned an error or zeros. It also has a time limit now and says when a session has more requests than one query returns.
+- **`nexus classification set --output json` prints JSON when nothing changes**; the reason goes to stderr.
+
 ## [0.55.2] - 2026-12-25
 
 ### Added

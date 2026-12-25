@@ -271,13 +271,46 @@ async fn cost_summary() -> Result<String, String> {
                 .ok()
                 .filter(|s| !s.is_empty())
         });
-    cost_summary_with(api_key.as_deref(), session_id.as_deref()).await
+    cost_summary_with(
+        HELICONE_API,
+        HELICONE_TIMEOUT,
+        api_key.as_deref(),
+        session_id.as_deref(),
+    )
+    .await
+}
+
+const HELICONE_API: &str = "https://api.helicone.ai";
+
+/// Limit for the whole request, answer included. The local MCP server handles
+/// one call after the other, so a stalled one would block them all.
+const HELICONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The most rows the API returns for one query.
+const HELICONE_ROWS: usize = 1000;
+
+/// The query for the requests of one session. Custom properties are only
+/// filtered inside `request_response_rmt`; anywhere else the API rejects the
+/// filter or finds nothing.
+fn cost_query(session_id: &str) -> Value {
+    json!({
+        "filter": {
+            "request_response_rmt": {
+                "properties": { "Helicone-Session-Id": { "equals": session_id } }
+            }
+        },
+        "limit": HELICONE_ROWS,
+        "offset": 0,
+        "sort": { "created_at": "desc" }
+    })
 }
 
 /// Testable core of `nexus_cost_summary`, with credentials injected rather
 /// than read from the process environment (avoids mutating global env vars
 /// from tests, which would race under parallel test execution).
 async fn cost_summary_with(
+    base_url: &str,
+    timeout: std::time::Duration,
     api_key: Option<&str>,
     session_id: Option<&str>,
 ) -> Result<String, String> {
@@ -298,22 +331,14 @@ this process's environment (HELICONE_SESSION_ID or NEXUS_SESSION_ID)."
         );
     };
 
-    let client = reqwest::Client::new();
-    let body = json!({
-        "filter": {
-            "request": {
-                "properties": { "Helicone-Session-Id": { "equals": session_id } }
-            }
-        },
-        "limit": 1000,
-        "offset": 0,
-        "sort": { "created_at": "desc" }
-    });
-
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("could not build an HTTP client: {}", e))?;
     let resp = client
-        .post("https://api.helicone.ai/v1/request/query")
+        .post(format!("{base_url}/v1/request/query-clickhouse"))
         .bearer_auth(api_key)
-        .json(&body)
+        .json(&cost_query(session_id))
         .send()
         .await
         .map_err(|e| format!("Helicone API request failed: {}", e))?;
@@ -338,10 +363,9 @@ this process's environment (HELICONE_SESSION_ID or NEXUS_SESSION_ID)."
     Ok(format_cost_summary(session_id, &data))
 }
 
-/// Aggregate Helicone request entries (per `core/cost-control/helicone.ts`'s
-/// response shape: `request.{model,prompt_tokens,completion_tokens,
-/// prompt_cache_read_tokens,prompt_cache_write_tokens,helicone_cost}`) into
-/// a markdown cost/spend summary, grouped by model. Pure and independently
+/// Aggregate Helicone request rows (`model`, `prompt_tokens`,
+/// `completion_tokens`, `prompt_cache_read_tokens`,
+/// `prompt_cache_write_tokens` and `cost` on each row) into a markdown cost/spend summary, grouped by model. Pure and independently
 /// testable (no network access).
 fn format_cost_summary(session_id: &str, data: &[Value]) -> String {
     if data.is_empty() {
@@ -366,32 +390,18 @@ fn format_cost_summary(session_id: &str, data: &[Value]) -> String {
     let mut grand_total = ModelTotals::default();
 
     for entry in data {
-        let req = entry.get("request").cloned().unwrap_or(Value::Null);
-        let model = req
+        let model = entry
             .get("model")
             .and_then(|v| v.as_str())
+            .filter(|m| !m.is_empty())
             .unwrap_or("unknown")
             .to_string();
-        let prompt_tokens = req
-            .get("prompt_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let completion_tokens = req
-            .get("completion_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let cache_read_tokens = req
-            .get("prompt_cache_read_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let cache_write_tokens = req
-            .get("prompt_cache_write_tokens")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let cost = req
-            .get("helicone_cost")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
+        let tokens = |name: &str| entry.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
+        let prompt_tokens = tokens("prompt_tokens");
+        let completion_tokens = tokens("completion_tokens");
+        let cache_read_tokens = tokens("prompt_cache_read_tokens");
+        let cache_write_tokens = tokens("prompt_cache_write_tokens");
+        let cost = entry.get("cost").and_then(|v| v.as_f64()).unwrap_or(0.0);
 
         let totals = per_model.entry(model).or_default();
         totals.requests += 1;
@@ -412,6 +422,11 @@ fn format_cost_summary(session_id: &str, data: &[Value]) -> String {
     let mut md = String::new();
     md.push_str(&format!("# Cost Summary (session `{}`)\n\n", session_id));
     md.push_str(&format!("**Total requests:** {}\n\n", grand_total.requests));
+    if data.len() >= HELICONE_ROWS {
+        md.push_str(&format!(
+            "**Incomplete:** only the latest {HELICONE_ROWS} requests are counted.\n\n"
+        ));
+    }
     md.push_str("| Model | Requests | Prompt tokens | Completion tokens | Cache read | Cache write | Cost (USD) |\n");
     md.push_str("|---|---|---|---|---|---|---|\n");
     for (model, t) in &per_model {
@@ -630,14 +645,18 @@ mod tests {
 
     #[tokio::test]
     async fn test_cost_summary_missing_api_key_is_honest_not_error() {
-        let result = cost_summary_with(None, Some("session-1")).await.unwrap();
+        let result = cost_summary_with("", HELICONE_TIMEOUT, None, Some("session-1"))
+            .await
+            .unwrap();
         assert!(result.contains("HELICONE_API_KEY"));
         assert!(!result.contains("error"));
     }
 
     #[tokio::test]
     async fn test_cost_summary_missing_session_id_is_honest_not_error() {
-        let result = cost_summary_with(Some("key"), None).await.unwrap();
+        let result = cost_summary_with("", HELICONE_TIMEOUT, Some("key"), None)
+            .await
+            .unwrap();
         assert!(result.contains("session ID"));
     }
 
@@ -648,37 +667,94 @@ mod tests {
         assert!(summary.contains("session-1"));
     }
 
+    /// Serve one connection: hand the request to `check`, answer with `body`,
+    /// or hold the connection open without an answer.
+    fn usage_api(body: Option<&'static str>) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !seen.ends_with(b"}") {
+                let n = conn.read(&mut chunk).unwrap();
+                assert!(n > 0, "request ended early");
+                seen.extend_from_slice(&chunk[..n]);
+            }
+            match body {
+                Some(body) => write!(
+                    conn,
+                    "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap(),
+                // Until the client gives up.
+                None => while conn.read(&mut chunk).is_ok_and(|n| n > 0) {},
+            }
+            String::from_utf8(seen).unwrap()
+        });
+        (url, server)
+    }
+
+    /// Join without blocking the runtime, which has to close the connection.
+    async fn joined(server: std::thread::JoinHandle<String>) -> String {
+        tokio::task::spawn_blocking(move || server.join().unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_cost_summary_queries_the_session_and_reads_the_rows() {
+        let (url, server) = usage_api(Some(
+            r#"{"data":[{"model":"m-1","prompt_tokens":7,"completion_tokens":3,"cost":0.5}],"error":null}"#,
+        ));
+        let out = cost_summary_with(&url, HELICONE_TIMEOUT, Some("key"), Some("session-9"))
+            .await
+            .unwrap();
+        assert!(
+            out.contains("| m-1 | 1 | 7 | 3 | 0 | 0 | $0.5000 |"),
+            "{out}"
+        );
+        let request = joined(server).await;
+        assert!(
+            request.starts_with("POST /v1/request/query-clickhouse "),
+            "{request}"
+        );
+        let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(
+            body["filter"]["request_response_rmt"]["properties"]["Helicone-Session-Id"]["equals"],
+            "session-9"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_cost_summary_gives_up_on_a_stalled_api() {
+        let (url, server) = usage_api(None);
+        let limit = std::time::Duration::from_millis(300);
+        let out = cost_summary_with(&url, limit, Some("key"), Some("s")).await;
+        assert!(out.unwrap_err().contains("request failed"));
+        joined(server).await;
+    }
+
+    #[test]
+    fn test_format_cost_summary_says_when_rows_are_missing() {
+        let rows = vec![json!({"model": "m", "cost": 0.0}); HELICONE_ROWS];
+        assert!(format_cost_summary("s", &rows).contains("**Incomplete:**"));
+        assert!(!format_cost_summary("s", &rows[1..]).contains("**Incomplete:**"));
+    }
+
     #[test]
     fn test_format_cost_summary_aggregates_by_model() {
         let data = vec![
-            json!({
-                "request": {
-                    "model": "gpt-4o-mini",
-                    "prompt_tokens": 100,
-                    "completion_tokens": 50,
-                    "prompt_cache_read_tokens": 10,
-                    "prompt_cache_write_tokens": 5,
-                    "helicone_cost": 0.01
-                }
-            }),
-            json!({
-                "request": {
-                    "model": "gpt-4o-mini",
-                    "prompt_tokens": 200,
-                    "completion_tokens": 100,
-                    "prompt_cache_read_tokens": 0,
-                    "prompt_cache_write_tokens": 0,
-                    "helicone_cost": 0.02
-                }
-            }),
-            json!({
-                "request": {
-                    "model": "claude-sonnet-5",
-                    "prompt_tokens": 500,
-                    "completion_tokens": 300,
-                    "helicone_cost": 0.15
-                }
-            }),
+            json!({"model": "gpt-4o-mini", "prompt_tokens": 100, "completion_tokens": 50,
+                   "prompt_cache_read_tokens": 10, "prompt_cache_write_tokens": 5,
+                   "cost": 0.01}),
+            json!({"model": "gpt-4o-mini", "prompt_tokens": 200, "completion_tokens": 100,
+                   "prompt_cache_read_tokens": 0, "prompt_cache_write_tokens": null,
+                   "cost": 0.02}),
+            json!({"model": "claude-sonnet-5", "prompt_tokens": 500, "completion_tokens": 300,
+                   "cost": 0.15}),
         ];
 
         let summary = format_cost_summary("session-42", &data);

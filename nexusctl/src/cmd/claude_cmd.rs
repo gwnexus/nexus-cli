@@ -114,14 +114,15 @@ pub fn runtime_details(
 
 /// `claude --version`, e.g. `"2.1.260 (Claude Code)"` -> `"2.1.260"`.
 fn claude_code_version() -> Option<String> {
-    let out = std::process::Command::new("claude")
-        .arg("--version")
-        .output()
-        .ok()?;
+    let out = super::bounded::output(
+        std::process::Command::new("claude").arg("--version"),
+        super::claude_probe::VERSION_TIMEOUT,
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }
-    version_from_output(&String::from_utf8_lossy(&out.stdout))
+    version_from_output(&out.stdout)
 }
 
 /// The version in `claude --version` output (`"2.1.260 (Claude Code)"`).

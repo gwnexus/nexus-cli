@@ -1020,6 +1020,12 @@ pub async fn run(
             anyhow::bail!(BILLING_ABORT);
         }
     } else {
+        let launch_env = super::plugin_env::EnvFiles::from_launch(
+            to_inject
+                .iter()
+                .map(|(k, v, source)| (k.as_str(), v.as_str(), *source == enc_env::FILE)),
+            secrets,
+        );
         let should_continue = run_prelaunch_checks(
             api_url,
             &workspace,
@@ -1031,6 +1037,7 @@ pub async fn run(
             account,
             &gh_outcome,
             secrets,
+            &launch_env,
             billing_row,
             workspace_row,
             devbox_row,
@@ -2359,6 +2366,23 @@ fn billing_auth_check_with(
 // Pre-launch checks
 // ---------------------------------------------------------------------------
 
+/// The Headroom row when its request got no usable answer. A refused token is
+/// the operator's to fix before the start; a Nexus that does not answer only
+/// costs the compression and never holds the start up.
+fn headroom_request_failed(e: &nexus_core::Error) -> CheckResult {
+    let text = format!(
+        "HEADROOM_MODE=transform, but live preflight failed: {e}; the \
+         nexus-headroom-intercept plugin will silently fall back to \
+         'observe' mode (no compression). Run 'nexus status' / 'nexus login'."
+    );
+    use nexus_core::Error::{Forbidden, Unauthorized};
+    if matches!(e, Unauthorized(_) | Forbidden(_)) {
+        CheckResult::Fail(text)
+    } else {
+        CheckResult::Warn(text)
+    }
+}
+
 /// Run pre-launch checks and return `true` if the tool should be launched.
 #[allow(clippy::too_many_arguments)]
 async fn run_prelaunch_checks(
@@ -2372,6 +2396,7 @@ async fn run_prelaunch_checks(
     account: Option<&str>,
     gh_outcome: &GhOutcome,
     secrets: enc_env::Setting,
+    launch_env: &super::plugin_env::EnvFiles,
     billing_row: CheckResult,
     workspace_row: CheckResult,
     devbox_row: Option<CheckResult>,
@@ -2506,9 +2531,7 @@ async fn run_prelaunch_checks(
     // call the same `/api/mcp/projects/{id}/preflight` endpoint the plugin
     // itself uses, so a credential or reachability problem surfaces here
     // *before* the tool launches, not just in a JSONL log file afterwards.
-    let headroom_mode = env::var("HEADROOM_MODE")
-        .ok()
-        .or_else(|| parse_env_file(env_file).get("HEADROOM_MODE").cloned());
+    let headroom_mode = launch_env.value("HEADROOM_MODE");
 
     let headroom_check = match (&headroom_mode, &linked_project_id, &resolved_token) {
         (Some(m), _, _) if m != "transform" => CheckResult::Warn(format!(
@@ -2535,12 +2558,7 @@ async fn run_prelaunch_checks(
                          for this project on the Nexus platform"
                             .into(),
                     ),
-                    Err(e) => CheckResult::Fail(format!(
-                        "HEADROOM_MODE=transform, but live preflight failed: {}; the \
-                         nexus-headroom-intercept plugin will silently fall back to \
-                         'observe' mode (no compression). Run 'nexus status' / 'nexus login'.",
-                        e
-                    )),
+                    Err(e) => headroom_request_failed(&e),
                 },
                 Err(e) => CheckResult::Fail(format!("Could not build API client: {}", e)),
             }
@@ -2556,6 +2574,7 @@ async fn run_prelaunch_checks(
         workspace,
         false,
         secrets,
+        Some(launch_env),
     )
     .await
     {
@@ -2650,24 +2669,12 @@ async fn run_prelaunch_checks(
 /// If `secs` is 0, launches immediately without any output.
 /// The user can press Enter to skip the countdown or Ctrl+C to abort.
 fn launch_countdown(tool: &str, secs: u64) -> anyhow::Result<()> {
-    use std::sync::mpsc;
-
     if secs == 0 {
         return Ok(());
     }
 
     // Set terminal to raw mode so we can detect Enter without waiting for newline
     let _raw_guard = RawModeGuard::enter();
-
-    // Spawn a thread that waits for any keypress (Enter)
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 1];
-        // Read a single byte from stdin: blocks until keypress
-        if std::io::Read::read(&mut std::io::stdin(), &mut buf).is_ok() {
-            let _ = tx.send(());
-        }
-    });
 
     for remaining in (1..=secs).rev() {
         print!(
@@ -2681,19 +2688,40 @@ fn launch_countdown(tool: &str, secs: u64) -> anyhow::Result<()> {
 
         // Sleep in small increments to check for Enter press
         for _ in 0..20 {
-            if rx.try_recv().is_ok() {
+            if key_pressed(libc::STDIN_FILENO, 50) {
                 // User pressed Enter: skip remaining countdown
                 print!("\r{}\r", " ".repeat(80));
                 std::io::stdout().flush()?;
                 return Ok(());
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
     // Clear the countdown line
     print!("\r{}\r", " ".repeat(80));
     std::io::stdout().flush()?;
     Ok(())
+}
+
+/// Wait up to `wait_ms` for input on `fd` and take one byte of it. End of
+/// input counts as a key. Nothing keeps reading afterwards, so whatever comes
+/// later belongs to the launched tool.
+fn key_pressed(fd: libc::c_int, wait_ms: u64) -> bool {
+    let start = std::time::Instant::now();
+    let wait = std::time::Duration::from_millis(wait_ms);
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, and a one-byte buffer for the read.
+    let ready = unsafe { libc::poll(&mut poll, 1, wait_ms as libc::c_int) };
+    if ready > 0 && poll.revents & (libc::POLLIN | libc::POLLHUP) != 0 {
+        let mut byte = [0u8; 1];
+        return unsafe { libc::read(fd, byte.as_mut_ptr().cast(), 1) } >= 0;
+    }
+    // An interrupted or unsupported poll must not speed the countdown up.
+    std::thread::sleep(wait.saturating_sub(start.elapsed()));
+    false
 }
 
 /// RAII guard to set terminal to raw mode and restore on drop.
