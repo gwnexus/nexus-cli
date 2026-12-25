@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Encrypted env file.** For a project set to `policy.env_secrets` = `sops` in Nexus, `nexus run` decrypts `secrets/nexus.enc.env` (sops, age recipients) in memory right before the tool starts and uses it instead of `.env.nexus.local`. A file that is missing or cannot be used stops the start. All other projects work as before and ignore such a file. The project token then stays in the CLI's token store. `nexus status`, `nexus preflight` and `nexus run --dry-run` read only the names; their JSON output has them under `encrypted_env`.
+- **`nexus shadow status` shows exempt patterns.** When the project is exempt from some shadow guard patterns, `nexus shadow status` and `nexus shadow <level>` list their ids, and `nexus pull` keeps them in the cached guard. The checks do not change.
 
 ### Security
 - **`NEXUS_TRUSTED_SENTRY_HOSTS` is no longer taken from `.nexus/env`.** Only the operator decides which hosts get the Sentry token: set it in the shell or in `.env.nexus.local`.

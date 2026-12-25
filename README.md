@@ -1584,8 +1584,8 @@ the CLI applies them as sent:
   git-excluded. A `core.hooksPath` that git cannot reach (a `..` after a
   missing directory or a file) is reported as an error.
 - `nexus shadow status` and `nexus shadow <level>` always print the effective
-  state (level, excluded paths and how many are still tracked, hook) and a
-  check summary, also when the level did not change; when the check cannot
+  state (level, excluded paths and how many are still tracked, hook, and the
+  pattern ids the project is exempt from, if any) and a check summary, also when the level did not change; when the check cannot
   run they print a `Check: failed: <reason>` line. Switching shadow on does
   not clean content that is already committed.
 
