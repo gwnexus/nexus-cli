@@ -3,10 +3,10 @@ members = ["nexusctl", "nexus-core", "tests"]
 resolver = "2"
 
 [workspace.package]
-version = "0.55.2"
+version = "0.55.3"
 authors = ["RelicFrog Holding UG <post@relicfrog.rocks>"]
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.86"
 license = "Apache-2.0"
 description = "CLI for the Gatewarden Nexus platform: project scaffolding, agent file sync, workspace management, and environment preflight checks"
 repository = "https://github.com/gwnexus/nexus-cli"
