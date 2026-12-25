@@ -547,7 +547,12 @@ pub async fn set(
 
     match decide(&plan, reason, force, dry_run) {
         Decision::NoOp(why) => {
-            println!("   {} {why}", style("i").bold().blue());
+            if json {
+                println!("{}", serde_json::to_string_pretty(&plan)?);
+                eprintln!("{why}");
+            } else {
+                println!("   {} {why}", style("i").bold().blue());
+            }
             return Ok(false);
         }
         Decision::DryRun => {
