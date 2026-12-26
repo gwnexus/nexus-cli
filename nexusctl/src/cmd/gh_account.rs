@@ -899,7 +899,7 @@ fn login_target(
             let Some(account) = account else {
                 bail!("no GitHub account is configured for this project; pass --account <login>");
             };
-            let profile = account.to_ascii_lowercase();
+            let profile = profile.map_or_else(|| account.to_ascii_lowercase(), str::to_string);
             if !valid_profile_name(&profile) {
                 bail!("cannot derive a profile name from '{account}'");
             }
@@ -1251,6 +1251,9 @@ mod tests {
             (expected.as_deref(), profile.as_str()),
             (Some("OctoCat"), "octocat")
         );
+        let (_, expected, profile) = login_target(None, Some("OctoCat"), Some("work")).unwrap();
+        assert_eq!(expected.as_deref(), Some("OctoCat"));
+        assert_eq!(profile, "work");
         assert!(login_target(None, None, Some("../x")).is_err());
     }
 

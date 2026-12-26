@@ -69,7 +69,7 @@ impl ClaudeProbe {
 }
 
 /// Whether `path` is an executable regular file.
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };

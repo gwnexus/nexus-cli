@@ -114,15 +114,11 @@ pub fn runtime_details(
 
 /// `claude --version`, e.g. `"2.1.260 (Claude Code)"` -> `"2.1.260"`.
 fn claude_code_version() -> Option<String> {
-    let out = super::bounded::output(
-        std::process::Command::new("claude").arg("--version"),
-        super::claude_probe::VERSION_TIMEOUT,
-    )
-    .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    version_from_output(&out.stdout)
+    use super::claude_probe::{locate, version_of, VERSION_TIMEOUT};
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    // The same places the start looks in, not only PATH.
+    let (bin, _) = locate(std::env::var_os("PATH").as_deref(), home.as_deref())?;
+    version_from_output(&version_of(&bin, VERSION_TIMEOUT).ok()?)
 }
 
 /// The version in `claude --version` output (`"2.1.260 (Claude Code)"`).

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`nexus run --no-db` sends nothing,** the checks before the start included.
+- **A program without execute permission no longer counts as installed** in `nexus run`, `nexus doctor` and the plugin requirements.
+- **`nexus preflight` checks what `nexus run` starts:** it asks for Claude Code only where the project uses it, shows the API URL it really used, and ignores a directory named like an MCP config.
+- **The MCP check before a start looks for the Nexus server itself,** not only for the word in the file.
+- **`nexus git login --account X --profile Y` uses profile Y** when the project has no account configured.
+- **Zellij checks:** session names with spaces and commented-out names are read correctly, and a failed session list is reported as unknown instead of "not started".
+- **Clipboard check:** Terminal.app over SSH is reported, and `--fix` never edits a config managed by Nexus or a line inside a comment block.
+- **`nexus doctor claude`** names the package of `npx --package` and `uvx --from`, and finds Claude Code outside `PATH` as `nexus run` does.
+- **The compression summary after a session** no longer shows one from the second before the start.
+
 ## [0.56.1] - 2026-12-26
 
 ### Fixed

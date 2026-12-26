@@ -295,3 +295,27 @@ fn an_unusable_name_or_env_file_does_not_stop_the_start() {
     assert!(status.is_some_and(|s| s.success()), "{status:?}");
     assert!(ws.home.join("started").exists());
 }
+
+/// `--no-db` asks Nexus nothing, the checks before the start included.
+#[test]
+fn an_offline_start_sends_no_request() {
+    let (api, ws, path) = workspace();
+    api.clear_requests();
+    ws.nexus_env(
+        &api,
+        &["run", "--tool", "claude", "--no-db"],
+        &[
+            ("NEXUS_PRIVATE_TOKEN", "test-token"),
+            ("PATH", &path),
+            ("HEADROOM_MODE", "transform"),
+        ],
+    )
+    .assert_ok();
+    let sent: Vec<String> = api
+        .requests()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.path))
+        .collect();
+    assert!(sent.is_empty(), "sent by an offline start: {sent:?}");
+    assert!(ws.home.join("started").exists());
+}

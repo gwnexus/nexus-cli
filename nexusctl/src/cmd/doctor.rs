@@ -234,8 +234,26 @@ fn package_of(argv: &[String]) -> Option<(String, Option<String>)> {
         "pnpm" | "yarn" if argv.get(1).map(String::as_str) == Some("dlx") => &argv[2..],
         _ => return None,
     };
-    let spec = rest.iter().find(|a| !a.starts_with('-'))?;
-    Some(split_package(spec))
+    // The package can be named apart from the program it runs:
+    // `npx --package=<spec> <program>`, `uvx --from <spec> <program>`.
+    let named: &[&str] = match runner {
+        "uvx" => &["--from"],
+        _ => &["--package", "-p"],
+    };
+    for (i, arg) in rest.iter().enumerate() {
+        if !arg.starts_with('-') {
+            return Some(split_package(arg));
+        }
+        if named.contains(&arg.as_str()) {
+            return rest.get(i + 1).map(|s| split_package(s));
+        }
+        if let Some((option, spec)) = arg.split_once('=') {
+            if named.contains(&option) {
+                return Some(split_package(spec));
+            }
+        }
+    }
+    None
 }
 
 /// MCP servers of `.mcp.json` (`mcpServers`, `command` + `args`) and
@@ -356,8 +374,14 @@ pub async fn claude(api_url: &str, fix: bool, assume_yes: bool, json: bool) -> a
         .and_then(|kdl| super::zellij_guard::session_name(&kdl));
     let zellij_sessions = zellij_workspace
         .then(super::zellij_guard::list_sessions)
-        .flatten()
         .map(|s| {
+            let Some(s) = s else {
+                // Not "not started": the state is unknown.
+                let row = (project_session.is_some() && super::run::on_path("zellij")).then(|| {
+                    CheckResult::Warn("zellij did not list its sessions; state unknown".into())
+                });
+                return (row, Vec::new(), None);
+            };
             let (row, others) = super::zellij_guard::doctor_rows(&s, project_session.as_deref());
             let exited = project_session.as_deref().filter(|n| {
                 super::zellij_guard::state_of(&s, n) == super::zellij_guard::SessionState::Exited
@@ -764,6 +788,19 @@ mod tests {
             ("ccusage".into(), Some("1.2.3".into()))
         );
         assert_eq!(split_package("plain"), ("plain".into(), None));
+    }
+
+    #[test]
+    fn test_package_named_by_an_option() {
+        let of = |argv: &[&str]| {
+            package_of(&argv.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+        };
+        let pinned = ("example".to_string(), Some("1.2.3".to_string()));
+        assert_eq!(of(&["npx", "-y", "--package=example@1.2.3", "bin"]), pinned);
+        assert_eq!(of(&["npx", "--package", "example@1.2.3", "bin"]), pinned);
+        assert_eq!(of(&["uvx", "--from", "example@1.2.3", "bin"]), pinned);
+        assert_eq!(of(&["npx", "-y", "example@1.2.3", "-p", "80"]), pinned);
+        assert_eq!(of(&["uvx", "-q", "bin"]), ("bin".to_string(), None));
     }
 
     #[test]

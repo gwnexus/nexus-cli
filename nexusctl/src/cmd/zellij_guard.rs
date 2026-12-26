@@ -21,9 +21,22 @@ const SOCKET_PATH_LIMIT: usize = 107;
 /// A zellij exit within this many seconds counts as a start failure.
 pub const EARLY_EXIT_SECS: u64 = 5;
 
+/// The lines of a KDL text outside block comments, with their index.
+pub(crate) fn active_lines(kdl: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut in_comment = false;
+    kdl.lines().enumerate().filter(move |(_, line)| {
+        let line = line.trim();
+        let skip = in_comment || line.starts_with("/*");
+        if skip {
+            in_comment = !line.contains("*/");
+        }
+        !skip
+    })
+}
+
 /// `session_name "<name>"` from a layout file.
 pub fn session_name(layout: &str) -> Option<String> {
-    layout.lines().find_map(|line| {
+    active_lines(layout).find_map(|(_, line)| {
         let rest = line.trim().strip_prefix("session_name")?;
         let rest = rest.trim().strip_prefix('"')?;
         let name = &rest[..rest.find('"')?];
@@ -144,7 +157,11 @@ pub fn parse_sessions(output: &str) -> Vec<(String, SessionState)> {
         .lines()
         .filter_map(|line| {
             let line = line.trim();
-            let name = line.split_whitespace().next()?;
+            // A name may contain spaces; the creation time ends it.
+            let name = match line.split_once(" [Created ") {
+                Some((name, _)) => name,
+                None => line.split_whitespace().next()?,
+            };
             let state = if line.contains("(EXITED") {
                 SessionState::Exited
             } else {
@@ -170,8 +187,16 @@ pub fn list_sessions() -> Option<Vec<(String, SessionState)>> {
         ZELLIJ_TIMEOUT,
     )
     .ok()?;
-    // Without sessions zellij exits non-zero ("No active zellij sessions").
-    Some(parse_sessions(&out.stdout))
+    // Without sessions zellij exits non-zero with this message; any other
+    // failure says nothing about them.
+    let none = [&out.stdout, &out.stderr]
+        .iter()
+        .any(|text| text.contains("No active zellij sessions"));
+    match (out.status.success(), none) {
+        (_, true) => Some(Vec::new()),
+        (true, false) => Some(parse_sessions(&out.stdout)),
+        (false, false) => None,
+    }
 }
 
 const ZELLIJ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -277,6 +302,8 @@ mod tests {
             session_name("  session_name \"a b\" // x").as_deref(),
             Some("a b")
         );
+        let commented = "/*\nsession_name \"other\"\n*/\n// session_name \"x\"\nsession_name \"p\"";
+        assert_eq!(session_name(commented).as_deref(), Some("p"));
         assert_eq!(session_name("layout {}\n"), None);
         assert_eq!(session_name("session_name \"\""), None);
         assert_eq!(session_name("session_name_x \"y\""), None);
@@ -366,6 +393,11 @@ mod tests {
         assert_eq!(state_of(&sessions, "app"), SessionState::Running);
         assert_eq!(state_of(&sessions, "be"), SessionState::Missing);
         assert!(parse_sessions("").is_empty());
+        let spaced = parse_sessions(
+            "a b [Created 1d ago] (EXITED - attach to resurrect)\na [Created 1s ago]\n",
+        );
+        assert_eq!(state_of(&spaced, "a b"), SessionState::Exited);
+        assert_eq!(state_of(&spaced, "a"), SessionState::Running);
     }
 
     #[test]

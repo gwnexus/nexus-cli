@@ -98,7 +98,7 @@ fn gh_env_plan_for(gh: &nexus_core::api::GhEffective, profile_dir: &Path) -> GhE
         tokens_to_remove: GH_TOKEN_ENV_VARS
             .iter()
             .copied()
-            .filter(|v| env::var(v).is_ok())
+            .filter(|v| env::var_os(v).is_some())
             .collect(),
     }
 }
@@ -601,7 +601,7 @@ pub async fn run(
 
     for key in &sorted_keys {
         let value = plugin_env.get(key).unwrap();
-        if env::var(key).is_ok() {
+        if env::var_os(key).is_some() {
             skipped.push(key.clone());
         } else {
             let from_user = secrets_map.get(key) == Some(value);
@@ -1045,6 +1045,7 @@ pub async fn run(
             secrets,
         );
         let should_continue = run_prelaunch_checks(
+            no_db,
             api_url,
             &workspace,
             effective_tool,
@@ -1191,9 +1192,9 @@ pub async fn run(
         let head_before = git_head_sha(&workspace);
         let tags_before = git_tags(&workspace);
         let start = Instant::now();
-        let run_start_epoch = std::time::SystemTime::now()
+        let run_start_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
+            .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
 
         let exit_code = spawn_tool(effective_tool, args)?;
@@ -1264,7 +1265,7 @@ pub async fn run(
                     head_after.as_deref(),
                     &tags_before,
                     &tags_after,
-                    run_start_epoch,
+                    run_start_ms,
                     token_stats.as_ref(),
                     activity_stats.as_ref(),
                     agent_owner.as_deref(),
@@ -1931,7 +1932,10 @@ fn resolve_launch(
 /// Whether `binary` is an executable file on `PATH`.
 pub(crate) fn on_path(binary: &str) -> bool {
     std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(binary).is_file()))
+        .map(|paths| {
+            std::env::split_paths(&paths)
+                .any(|dir| super::claude_probe::is_executable(&dir.join(binary)))
+        })
         .unwrap_or(false)
 }
 
@@ -2277,6 +2281,19 @@ fn account_check(agent_owner: Option<&str>, account: Option<&str>) -> Option<Che
     })
 }
 
+/// Whether the MCP config `name` defines the Nexus server. A file that is
+/// not plain JSON (comments) is only searched for the name.
+fn has_nexus_server(name: &str, text: &str) -> bool {
+    let pointer = match name {
+        ".mcp.json" => "/mcpServers/nexus",
+        _ => "/mcp/nexus",
+    };
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(doc) => doc.pointer(pointer).is_some_and(|v| v.is_object()),
+        Err(_) => text.contains("\"nexus\""),
+    }
+}
+
 /// Check the MCP config artifact(s) that actually matter for this project's
 /// tool flavor.
 ///
@@ -2301,10 +2318,7 @@ fn mcp_config_check(workspace: &Path, agent_owner: Option<&str>) -> CheckResult 
         let path = workspace.join(name);
         if !path.exists() {
             missing.push(name);
-        } else if fs::read_to_string(&path)
-            .unwrap_or_default()
-            .contains("\"nexus\"")
-        {
+        } else if has_nexus_server(name, &fs::read_to_string(&path).unwrap_or_default()) {
             configured.push(name);
         } else {
             no_nexus_block.push(name);
@@ -2434,6 +2448,7 @@ fn headroom_request_failed(e: &nexus_core::Error) -> CheckResult {
 /// Run pre-launch checks and return `true` if the tool should be launched.
 #[allow(clippy::too_many_arguments)]
 async fn run_prelaunch_checks(
+    no_db: bool,
     api_url: &str,
     workspace: &Path,
     tool: &str,
@@ -2502,8 +2517,9 @@ async fn run_prelaunch_checks(
     };
     checks.push(("Auth", auth_check));
 
-    // Classification: read from the hub, never cached.
-    if let (Some(token), Some(pid)) = (&resolved_token, &linked_project_id) {
+    // Classification: read from the hub, never cached; `--no-db` asks nothing.
+    let ask_hub = (!no_db).then_some(());
+    if let (Some(()), Some(token), Some(pid)) = (ask_hub, &resolved_token, &linked_project_id) {
         if let Ok(client) = nexus_core::api::NexusClient::new(api_url, Some(token.clone())) {
             if let Some(c) = super::classification::try_fetch(&client, pid).await {
                 checks.push((
@@ -2589,6 +2605,9 @@ async fn run_prelaunch_checks(
         (None, _, _) => {
             CheckResult::Warn("HEADROOM_MODE not set: headroom will use 'observe' mode".into())
         }
+        (Some(m), _, _) if no_db => {
+            CheckResult::Warn(format!("HEADROOM_MODE={m} (--no-db: not verified)"))
+        }
         (Some(_), None, _) => CheckResult::Warn(
             "HEADROOM_MODE=transform, but no project linked to verify: run 'nexus link'".into(),
         ),
@@ -2615,18 +2634,23 @@ async fn run_prelaunch_checks(
     checks.push(("Headroom", headroom_check));
 
     // Plugin variables and settings (decided locally, no live check here).
-    for (_, c) in super::plugin_env::checks(
-        api_url,
-        resolved_token.as_deref(),
-        linked_project_id.as_deref(),
-        workspace,
-        false,
-        secrets,
-        Some(launch_env),
-    )
-    .await
-    {
-        checks.push(("Plugin env", c));
+    if no_db {
+        let row = CheckResult::Info("not checked (--no-db)".into());
+        checks.push(("Plugin env", row));
+    } else {
+        for (_, c) in super::plugin_env::checks(
+            api_url,
+            resolved_token.as_deref(),
+            linked_project_id.as_deref(),
+            workspace,
+            false,
+            secrets,
+            Some(launch_env),
+        )
+        .await
+        {
+            checks.push(("Plugin env", c));
+        }
     }
 
     // Done collecting: clear spinner and print results
@@ -2905,7 +2929,7 @@ fn print_session_summary(
     head_after: Option<&str>,
     tags_before: &[String],
     tags_after: &[String],
-    run_start_epoch: u64,
+    run_start_ms: u64,
     token_stats: Option<&TokenStats>,
     activity_stats: Option<&ActivityStats>,
     agent_owner: Option<&str>,
@@ -2987,7 +3011,7 @@ fn print_session_summary(
     // Only show this section if headroom is configured for this workspace
     let headroom_active =
         env::var("HEADROOM_MODE").is_ok() || headroom_adapter_installed(workspace, agent_owner);
-    let headroom = read_headroom_stats(workspace, run_start_epoch);
+    let headroom = read_headroom_stats(workspace, run_start_ms);
     if headroom_active || headroom.is_some() {
         println!();
         print!("  {}:     ", style("Headroom").bold());
@@ -3362,12 +3386,9 @@ pub(crate) struct HeadroomSummary {
 }
 
 /// Read the last `session_summary` event from `.nexus/headroom-intercept.jsonl` written at or after
-/// `run_start_epoch` (Unix seconds). Older summaries belong to other sessions and are never used:
+/// `run_start_ms` (Unix milliseconds). Older summaries belong to other sessions and are never used:
 /// the adapter writes none for a session without activity. Pass `0` for "the most recent summary".
-pub(crate) fn read_headroom_stats(
-    workspace: &Path,
-    run_start_epoch: u64,
-) -> Option<HeadroomSummary> {
+pub(crate) fn read_headroom_stats(workspace: &Path, run_start_ms: u64) -> Option<HeadroomSummary> {
     let jsonl_path = workspace.join(".nexus").join("headroom-intercept.jsonl");
     let content = fs::read_to_string(&jsonl_path).ok()?;
 
@@ -3384,21 +3405,21 @@ pub(crate) fn read_headroom_stats(
         }
 
         // Parse timestamp: ISO 8601 string ("2026-07-09T15:18:06.407Z") or Unix millis
-        let ts_secs = val
+        let ts_ms = val
             .get("ts")
             .and_then(|v| {
                 // Numeric millis
                 if let Some(ms) = v.as_u64() {
                     return Some(if ms > 1_000_000_000_000 {
-                        ms / 1000
-                    } else {
                         ms
+                    } else {
+                        ms.saturating_mul(1000)
                     });
                 }
                 // ISO 8601 string: parse manually (avoid heavy chrono dep)
                 // Format: "2026-07-09T15:18:06.407Z" or "2026-07-09T15:18:06Z"
                 if let Some(s) = v.as_str() {
-                    return iso8601_to_unix_secs(s);
+                    return iso8601_to_unix_ms(s);
                 }
                 None
             })
@@ -3433,7 +3454,7 @@ pub(crate) fn read_headroom_stats(
                 .unwrap_or(0),
         };
 
-        if ts_secs >= run_start_epoch {
+        if ts_ms >= run_start_ms {
             return Some(summary);
         }
     }
@@ -3457,6 +3478,18 @@ pub(crate) fn headroom_gate_mode(workspace: &Path, env_mode: Option<String>) -> 
             })
         })
         .or(env_mode.filter(|m| !m.is_empty()))
+}
+
+/// [`iso8601_to_unix_secs`] with the milliseconds of the fraction.
+fn iso8601_to_unix_ms(s: &str) -> Option<u64> {
+    let fraction = s.get(19..).and_then(|r| r.strip_prefix('.')).unwrap_or("");
+    let digits: String = fraction
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .chain("000".chars())
+        .take(3)
+        .collect();
+    Some(iso8601_to_unix_secs(s)? * 1000 + digits.parse::<u64>().ok()?)
 }
 
 /// Parse an ISO 8601 UTC timestamp to Unix seconds.
@@ -4682,7 +4715,7 @@ mod tests {
 "#,
             Some(r#"{"mode":"transform","requestedMode":"transform"}"#),
         );
-        let run_start = iso8601_to_unix_secs("2026-09-25T04:00:00Z").unwrap();
+        let run_start = iso8601_to_unix_ms("2026-09-25T04:00:00Z").unwrap();
         assert!(read_headroom_stats(&dir, run_start).is_none());
         // The summary line then uses the gate mode.
         assert_eq!(headroom_gate_mode(&dir, None).as_deref(), Some("transform"));
@@ -4698,7 +4731,7 @@ mod tests {
 "#,
             None,
         );
-        let run_start = iso8601_to_unix_secs("2026-09-25T04:00:00Z").unwrap();
+        let run_start = iso8601_to_unix_ms("2026-09-25T04:00:00Z").unwrap();
         let s = read_headroom_stats(&dir, run_start).unwrap();
         assert_eq!(s.compressions, 3);
         assert_eq!(s.mode.as_deref(), Some("transform"));
@@ -4730,7 +4763,22 @@ mod tests {
     }
 
     #[test]
+    fn test_nexus_server_is_read_from_the_structure() {
+        let yes = r#"{"mcpServers":{"nexus":{"command":"x"}}}"#;
+        assert!(has_nexus_server(".mcp.json", yes));
+        assert!(!has_nexus_server("opencode.json", yes));
+        assert!(has_nexus_server("opencode.json", r#"{"mcp":{"nexus":{}}}"#));
+        let name_only = r#"{"mcpServers":{"other":{"args":["nexus"]}}}"#;
+        assert!(!has_nexus_server(".mcp.json", name_only));
+    }
+
+    #[test]
     fn test_iso8601_to_unix_secs() {
+        let base = iso8601_to_unix_secs("2026-07-09T15:18:06Z").unwrap() * 1000;
+        for (text, ms) in [("Z", 0), (".4Z", 400), (".407Z", 407), (".407999Z", 407)] {
+            let got = iso8601_to_unix_ms(&format!("2026-07-09T15:18:06{text}"));
+            assert_eq!(got, Some(base + ms), "{text}");
+        }
         for bad in [
             "2026-13-01T00:00:00Z",
             "2026-00-01T00:00:00Z",
@@ -4770,7 +4818,7 @@ mod tests {
         fs::write(&jsonl, content).unwrap();
 
         // run_start just before the 2026 entry (~2026-07-09T16:00:00Z)
-        let stats = read_headroom_stats(&dir, 1752076800);
+        let stats = read_headroom_stats(&dir, 1_752_076_800_000);
         assert!(stats.is_some());
         let s = stats.unwrap();
         assert_eq!(s.mode.as_deref(), Some("transform"));

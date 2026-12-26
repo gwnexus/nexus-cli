@@ -52,7 +52,10 @@ fn check_with(
         })
         .map(|r| {
             let found = on_path(&r.binary)
-                || (devbox && workspace.join(DEVBOX_PROFILE_BIN).join(&r.binary).is_file());
+                || (devbox
+                    && super::claude_probe::is_executable(
+                        &workspace.join(DEVBOX_PROFILE_BIN).join(&r.binary),
+                    ));
             Status {
                 plugin: r.plugin.clone(),
                 binary: r.binary.clone(),
@@ -129,7 +132,16 @@ mod tests {
         // After `devbox add pyright` the program is in the devbox profile.
         let bin = dir.join(DEVBOX_PROFILE_BIN);
         fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("pyright-langserver"), "").unwrap();
+        let program = bin.join("pyright-langserver");
+        fs::write(&program, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // A file that cannot be run does not count.
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!check_with(&reqs, &dir, &nothing_on_path)[0].found);
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let s = check_with(&reqs, &dir, &nothing_on_path);
         assert!(s[0].found);
         assert_eq!(s[0].message, None);
