@@ -143,10 +143,8 @@ pub(crate) fn sync_cache(
     if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
         return Ok(CacheSync::Unchanged);
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&path, content)?;
+    // In one step: a launch reading it meanwhile sees the old or the new one.
+    nexus_core::fsutil::write_private_atomic(&path, content.as_bytes())?;
     Ok(CacheSync::Written(cache.actors.len()))
 }
 
@@ -717,7 +715,7 @@ pub async fn run(
     }
     let mut child = cmd.spawn()?;
     guard_signals(child.id());
-    let status = child.wait()?;
+    let status = tokio::task::spawn_blocking(move || child.wait()).await??;
     drop(settings);
     Ok(status.code().unwrap_or(1))
 }

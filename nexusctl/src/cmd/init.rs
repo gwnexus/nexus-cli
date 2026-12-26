@@ -128,13 +128,11 @@ pub async fn run(
     // to use .nexus/ as its agentic root.
 
     // Warn if npx is not available (needed for MCP server)
-    if std::process::Command::new("npx")
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_err()
-    {
+    let npx = super::bounded::output(
+        std::process::Command::new("npx").arg("--version"),
+        std::time::Duration::from_secs(5),
+    );
+    if matches!(npx, Err(super::bounded::Failure::Start(_))) {
         println!(
             "   {} npx not found -- MCP server requires Node.js / npm",
             style("!").bold().yellow()

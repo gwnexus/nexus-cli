@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Every answer is limited to 8 MiB,** now also errors, settings changes, avatars and plugin downloads.
 - **`nexus pull` and `nexus init` keep `.nexus/env`** when the export fails.
 - **A failed change keeps what worked:** the commit-msg hook is replaced in one step, and the runner of an earlier version stays in use until its move is complete.
+- **Commands that run at the same time keep each other's data:** approvals given in two pulls are both kept, two first starts share one machine identity, and a start never reads a half-written actor list.
+- **`nexus reload` says when a message could not be delivered** instead of naming the inbound policy as the reason.
+- **`nexus run` no longer fails** on a long version line with special characters, on an invalid date in the compression log, or when another start already removed the exited Zellij session.
+- **The dispatch manager reads only new entries** of its notice files in each round.
+
+### Changed
+- **Building on Linux no longer needs `mold`.** `.cargo/config.toml` says how to keep using it.
 
 ## [0.56.0] - 2026-12-26
 

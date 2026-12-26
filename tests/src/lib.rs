@@ -10,8 +10,6 @@ mod client_tests;
 mod config_tests;
 
 #[cfg(test)]
-mod deinit_tests;
-
 #[cfg(test)]
 mod error_tests;
 

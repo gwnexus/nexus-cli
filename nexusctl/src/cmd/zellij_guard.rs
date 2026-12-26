@@ -165,23 +165,32 @@ pub fn state_of(sessions: &[(String, SessionState)], name: &str) -> SessionState
 
 /// Sessions as zellij lists them; `None` when zellij cannot be asked.
 pub fn list_sessions() -> Option<Vec<(String, SessionState)>> {
-    let out = std::process::Command::new("zellij")
-        .args(["list-sessions", "--no-formatting"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let out = super::bounded::output(
+        std::process::Command::new("zellij").args(["list-sessions", "--no-formatting"]),
+        ZELLIJ_TIMEOUT,
+    )
+    .ok()?;
     // Without sessions zellij exits non-zero ("No active zellij sessions").
-    Some(parse_sessions(&String::from_utf8_lossy(&out.stdout)))
+    Some(parse_sessions(&out.stdout))
 }
 
+const ZELLIJ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Delete an exited session (never `--force`, so a running one survives).
+/// One that is gone already, removed by another start, is fine too.
 pub fn delete_session(name: &str) -> anyhow::Result<()> {
-    let status = std::process::Command::new("zellij")
-        .args(["delete-session", name])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .status()?;
-    anyhow::ensure!(status.success(), "zellij delete-session {name} failed");
+    let result = super::bounded::output(
+        std::process::Command::new("zellij").args(["delete-session", name]),
+        ZELLIJ_TIMEOUT,
+    );
+    let detail = match result {
+        Ok(out) if out.status.success() => return Ok(()),
+        Ok(out) => out.stderr.trim().to_string(),
+        Err(e) => format!("{e:?}"),
+    };
+    let gone =
+        list_sessions().is_some_and(|sessions| state_of(&sessions, name) == SessionState::Missing);
+    anyhow::ensure!(gone, "zellij delete-session {name} failed: {detail}");
     Ok(())
 }
 
