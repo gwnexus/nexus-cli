@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-26
+
 ### Security
 - **The env allow-list is enforced.** `nexus run` no longer exports a variable from `.nexus/env` or `.env.nexus.local` that is not on the allow-list; 0.55 only warned. Before the upgrade, `nexus status` lists the names this affects. Add what your agents need to `[env] allow` in an untracked `.nexus/config.toml`, for example `allow = ["MY_TOKEN", "MYAPP_*"]`. A variable set in the shell is not filtered. The env files themselves are not changed.
 
