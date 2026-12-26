@@ -312,13 +312,14 @@ pub(crate) fn session_message(areas: &BTreeMap<Area, Vec<String>>) -> Option<Str
 }
 
 /// Push `message` into every running Claude Code session of this
-/// repository that accepts inbound messages. Returns (reached, skipped).
-async fn notify_sessions(workspace: &Path, message: &str) -> (usize, usize) {
+/// repository that accepts inbound messages. Returns (reached, skipped by
+/// policy, failed).
+async fn notify_sessions(workspace: &Path, message: &str) -> (usize, usize, usize) {
     if super::dispatch_runner::probe_claude().inbox.is_err() {
-        return (0, 0);
+        return (0, 0, 0);
     }
     let Ok(dir) = nexus_core::config::Config::dir() else {
-        return (0, 0);
+        return (0, 0, 0);
     };
     let sessions_dir = dir.join("state").join("dispatch").join("sessions");
     notify_sessions_in(&sessions_dir, &dirs_home(), workspace, message).await
@@ -330,10 +331,10 @@ pub(crate) async fn notify_sessions_in(
     home: &Path,
     workspace: &Path,
     message: &str,
-) -> (usize, usize) {
+) -> (usize, usize, usize) {
     let root = super::shadow_guard::repo_root(workspace).unwrap_or(workspace.to_path_buf());
     let hash = super::dispatch_runner::repo_path_hash(&root);
-    let (mut reached, mut skipped) = (0, 0);
+    let (mut reached, mut skipped, mut failed) = (0, 0, 0);
     for s in dispatch_listen::sessions(sessions_dir) {
         let session_root = dispatch_listen::session_root(&s);
         if super::dispatch_runner::repo_path_hash(&session_root) != hash {
@@ -349,10 +350,10 @@ pub(crate) async fn notify_sessions_in(
             .await
         {
             Ok(()) => reached += 1,
-            Err(_) => skipped += 1,
+            Err(_) => failed += 1,
         }
     }
-    (reached, skipped)
+    (reached, skipped, failed)
 }
 
 fn dirs_home() -> PathBuf {
@@ -464,7 +465,7 @@ pub async fn run(api_url: &str, opts: ReloadOptions<'_>) -> anyhow::Result<()> {
     }
     if let Some(message) = session_message(&areas) {
         match notify_sessions(&workspace, &message).await {
-            (0, 0) => {
+            (0, 0, 0) => {
                 println!(
                     "  {} no running Claude Code session of this repository is registered for the summary",
                     style("-").dim()
@@ -474,15 +475,16 @@ pub async fn run(api_url: &str, opts: ReloadOptions<'_>) -> anyhow::Result<()> {
                     style("sessions register at start (nexus-dispatch-inbox hook); for one started before the hook, run: claude --continue").dim()
                 );
             }
-            (reached, skipped) => println!(
-                "  {} summary sent to {reached} running session(s){}",
-                style(">>").cyan().bold(),
+            (reached, skipped, failed) => {
+                let mut line = format!("summary sent to {reached} running session(s)");
                 if skipped > 0 {
-                    format!(", {skipped} skipped (inbound held or refused)")
-                } else {
-                    String::new()
+                    line.push_str(&format!(", {skipped} skipped (inbound held or refused)"));
                 }
-            ),
+                if failed > 0 {
+                    line.push_str(&format!(", {failed} not reachable (delivery failed)"));
+                }
+                println!("  {} {line}", style(">>").cyan().bold());
+            }
         }
     }
     Ok(())
@@ -739,13 +741,18 @@ mod tests {
         session("s-gone", &repo, "gone.sock");
 
         let home = base.join("home");
-        let (reached, skipped) = notify_sessions_in(&sessions, &home, &repo, "Nexus: hi").await;
-        assert_eq!((reached, skipped), (1, 0));
+        let (reached, skipped, failed) =
+            notify_sessions_in(&sessions, &home, &repo, "Nexus: hi").await;
+        assert_eq!((reached, skipped, failed), (1, 0, 0));
         assert_eq!(
             got.await.unwrap(),
             dispatch_listen::user_frames("tok", "Nexus: hi")
         );
         drop(other_sock);
+
+        // Its socket is gone: a failure, not a policy.
+        let result = notify_sessions_in(&sessions, &home, &repo, "Nexus: hi").await;
+        assert_eq!(result, (0, 0, 1));
 
         // The session holds inbound messages: nothing is pushed.
         std::fs::create_dir_all(repo.join(".claude")).unwrap();
@@ -756,8 +763,9 @@ mod tests {
         .unwrap();
         let _again = tokio::net::UnixListener::bind(base.join("c.sock")).unwrap();
         session("s-repo", &repo, "c.sock");
-        let (reached, skipped) = notify_sessions_in(&sessions, &home, &repo, "Nexus: hi").await;
-        assert_eq!((reached, skipped), (0, 1));
+        let (reached, skipped, failed) =
+            notify_sessions_in(&sessions, &home, &repo, "Nexus: hi").await;
+        assert_eq!((reached, skipped, failed), (0, 1, 0));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

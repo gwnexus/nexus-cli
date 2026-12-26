@@ -171,6 +171,33 @@ fn deinit_removes_only_what_nexus_owns() {
     assert_eq!(snapshot(&ws), before);
 }
 
+/// Files of the operator next to Nexus files stay with their directory, and
+/// a directory without any Nexus file is no error.
+#[test]
+fn deinit_keeps_operator_files_and_accepts_an_empty_directory() {
+    let (api, ws) = pulled();
+    ws.write(".opencode/custom.txt", "mine\n");
+    ws.write(".env.local", "MODE=mine\n");
+    ws.nexus(&api, &["deinit", "--force"]).assert_ok();
+    assert_eq!(ws.read(".opencode/custom.txt"), "mine\n");
+    assert_eq!(ws.read(".env.local"), "MODE=mine\n");
+    assert!(ws.exists(".git"));
+
+    let empty = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_nexus"))
+        .args(["deinit", "--force"])
+        .current_dir(empty.path())
+        .env("HOME", &ws.home)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[cfg(unix)]
 fn is_root() -> bool {
     extern "C" {

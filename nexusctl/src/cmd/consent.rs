@@ -913,6 +913,8 @@ struct StoreData {
 pub struct Store {
     path: Option<PathBuf>,
     data: StoreData,
+    /// Keys recorded by this command.
+    changed: std::collections::BTreeSet<String>,
 }
 
 impl Store {
@@ -936,10 +938,13 @@ impl Store {
         Store {
             path: Some(path),
             data,
+            changed: Default::default(),
         }
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
+    /// Write what this command recorded into the file, keeping what another
+    /// command recorded there in the meantime.
+    pub fn save(&self) -> anyhow::Result<()> {
         let Some(ref path) = self.path else {
             return Ok(());
         };
@@ -951,18 +956,25 @@ impl Store {
                 let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
             }
         }
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(&self.data)? + "\n")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        let _lock = super::json_store::FileLock::acquire(path)?;
+        let mut data: StoreData = fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        data.workspace = self.data.workspace.clone();
+        for key in &self.changed {
+            if let Some(record) = self.data.items.get(key) {
+                data.items.insert(key.clone(), record.clone());
+            }
         }
-        fs::rename(&tmp, path)
+        let text = serde_json::to_string_pretty(&data)? + "\n";
+        nexus_core::fsutil::write_private_atomic(path, text.as_bytes())?;
+        Ok(())
     }
 
     fn record(&mut self, item: &Item, server_sha: Option<String>) {
         let server_sha256 = server_sha.filter(|s| item.server_hash.as_deref() != Some(s));
+        self.changed.insert(item.key());
         self.data.items.insert(
             item.key(),
             Record {
@@ -1968,6 +1980,22 @@ mod tests {
             ),
             State::Accepted
         );
+    }
+
+    #[test]
+    fn test_saves_of_two_commands_keep_both_approvals() {
+        let cfg = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let mut first = store_in(cfg.path(), ws.path());
+        let mut second = store_in(cfg.path(), ws.path());
+        first.record(&item("one", None, false), None);
+        let mut other = item("two", None, false);
+        other.id = "y".into();
+        second.record(&other, None);
+        first.save().unwrap();
+        second.save().unwrap();
+        let saved = store_in(cfg.path(), ws.path());
+        assert_eq!(saved.data.items.len(), 2, "{:?}", saved.data.items);
     }
 
     #[test]

@@ -483,6 +483,9 @@ pub(crate) struct Queue {
     /// Records of deliveries that could not be written yet (project id
     /// first): they still count, so nothing is sent twice.
     unsaved: std::sync::Mutex<Vec<(String, Delivery)>>,
+    /// What was read of each file, so a round reads only what is new.
+    read_notices: std::sync::Mutex<BTreeMap<String, Tail<Notice>>>,
+    read_deliveries: std::sync::Mutex<BTreeMap<String, Tail<Delivery>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -494,16 +497,55 @@ pub(crate) struct Delivery {
     pub at: String,
 }
 
-fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Vec<T> {
-    // Lossy: a record cut inside a character must not hide the others.
-    fs::read(path)
-        .map(|body| {
-            String::from_utf8_lossy(&body)
+/// The records of an append-only file, up to the last complete line read.
+struct Tail<T> {
+    offset: u64,
+    records: Vec<T>,
+}
+
+impl<T> Default for Tail<T> {
+    fn default() -> Self {
+        Tail {
+            offset: 0,
+            records: Vec::new(),
+        }
+    }
+}
+
+impl<T: Clone + for<'de> Deserialize<'de>> Tail<T> {
+    /// All records of `path`; only what was appended since the last call is
+    /// read and parsed. A file that became shorter is read from the start.
+    fn read(&mut self, path: &Path) -> Vec<T> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = fs::File::open(path) else {
+            *self = Tail::default();
+            return Vec::new();
+        };
+        if f.metadata().map_or(0, |m| m.len()) < self.offset {
+            *self = Tail::default();
+        }
+        let mut body = Vec::new();
+        if f.seek(SeekFrom::Start(self.offset))
+            .and_then(|_| f.read_to_end(&mut body))
+            .is_err()
+        {
+            return self.records.clone();
+        }
+        // Lossy: a record cut inside a character must not hide the others.
+        let parse = |bytes: &[u8]| -> Vec<T> {
+            String::from_utf8_lossy(bytes)
                 .lines()
                 .filter_map(|l| serde_json::from_str(l).ok())
                 .collect()
-        })
-        .unwrap_or_default()
+        };
+        let complete = body.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        self.records.extend(parse(&body[..complete]));
+        self.offset += complete as u64;
+        // A last line without its end may still grow: read again next time.
+        let mut out = self.records.clone();
+        out.extend(parse(&body[complete..]));
+        out
+    }
 }
 
 /// Append `line` (`None`: nothing) and sync the file. A record that an
@@ -544,6 +586,8 @@ impl Queue {
         Queue {
             dir,
             unsaved: Default::default(),
+            read_notices: Default::default(),
+            read_deliveries: Default::default(),
         }
     }
 
@@ -556,7 +600,10 @@ impl Queue {
     }
 
     pub fn notices(&self, project: &str) -> Vec<Notice> {
-        read_jsonl(&self.notices_path(project))
+        let mut read = self.read_notices.lock().unwrap_or_else(|e| e.into_inner());
+        read.entry(project.to_string())
+            .or_default()
+            .read(&self.notices_path(project))
     }
 
     /// Append unless a notice with this id is already queued. Returns
@@ -574,7 +621,13 @@ impl Queue {
     }
 
     pub fn deliveries(&self, project: &str) -> Vec<Delivery> {
-        let mut out: Vec<Delivery> = read_jsonl(&self.deliveries_path(project));
+        let mut out = self
+            .read_deliveries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(project.to_string())
+            .or_default()
+            .read(&self.deliveries_path(project));
         let unsaved = self.unsaved.lock().unwrap_or_else(|e| e.into_inner());
         out.extend(
             unsaved
@@ -1558,8 +1611,11 @@ async fn deliver(
         let pid = &project.project_id;
         let targets = session_targets(project, &running);
         let done = queue.deliveries(pid);
-        let delivered =
-            |id: &str, session: &str| done.iter().any(|d| d.id == id && d.session_id == session);
+        let receipts: BTreeSet<(&str, &str)> = done
+            .iter()
+            .map(|d| (d.id.as_str(), d.session_id.as_str()))
+            .collect();
+        let delivered = |id: &str, session: &str| receipts.contains(&(id, session));
         for n in queue.notices(pid) {
             let fresh = super::observer::parse_rfc3339(&n.created_at)
                 .is_some_and(|t| now - t <= DELIVERY_WINDOW_MS);
@@ -1661,6 +1717,31 @@ mod tests {
 
     fn active() -> BTreeSet<String> {
         [P.to_string()].into()
+    }
+
+    #[test]
+    fn test_queue_file_is_read_from_where_it_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d.jsonl");
+        let d = |id: &str| Delivery {
+            id: id.into(),
+            session_id: "s".into(),
+            via: "v".into(),
+            at: "t".into(),
+        };
+        let line = |id: &str| serde_json::to_string(&d(id)).unwrap();
+        let mut tail = Tail::<Delivery>::default();
+        assert!(tail.read(&path).is_empty());
+        let (a, b, c) = (line("a"), line("b"), line("c"));
+        // `b` is only half written, then completed; `c` has no line end.
+        fs::write(&path, format!("{a}\n{}", &b[..9])).unwrap();
+        assert_eq!(tail.read(&path), [d("a")]);
+        assert_eq!(tail.offset, a.len() as u64 + 1);
+        fs::write(&path, format!("{a}\n{b}\n{c}")).unwrap();
+        assert_eq!(tail.read(&path), [d("a"), d("b"), d("c")]);
+        assert_eq!(tail.read(&path), [d("a"), d("b"), d("c")]);
+        fs::write(&path, format!("{c}\n")).unwrap();
+        assert_eq!(tail.read(&path), [d("c")], "a shorter file");
     }
 
     #[test]

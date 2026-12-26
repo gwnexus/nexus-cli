@@ -2559,8 +2559,8 @@ async fn run_prelaunch_checks(
     let tool_check = match cmd_version(tool, &["--version"]) {
         Some(v) => {
             let short = v.lines().next().unwrap_or(&v);
-            let short = if short.len() > 60 {
-                format!("{}...", &short[..57])
+            let short = if short.chars().count() > 60 {
+                format!("{}...", short.chars().take(57).collect::<String>())
             } else {
                 short.to_string()
             };
@@ -3462,16 +3462,14 @@ pub(crate) fn headroom_gate_mode(workspace: &Path, env_mode: Option<String>) -> 
 /// Parse an ISO 8601 UTC timestamp to Unix seconds.
 /// Handles formats: "2026-07-09T15:18:06.407Z" and "2026-07-09T15:18:06Z"
 fn iso8601_to_unix_secs(s: &str) -> Option<u64> {
-    // Expect at least "YYYY-MM-DDTHH:MM:SS"
-    if s.len() < 19 {
+    // Expect at least "YYYY-MM-DDTHH:MM:SS"; `get` also refuses a range
+    // that would cut a character.
+    let part = |range: std::ops::Range<usize>| s.get(range)?.parse::<u64>().ok();
+    let (year, month, day) = (part(0..4)?, part(5..7)?, part(8..10)?);
+    let (hour, min, sec) = (part(11..13)?, part(14..16)?, part(17..19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
-    let year: u64 = s[0..4].parse().ok()?;
-    let month: u64 = s[5..7].parse().ok()?;
-    let day: u64 = s[8..10].parse().ok()?;
-    let hour: u64 = s[11..13].parse().ok()?;
-    let min: u64 = s[14..16].parse().ok()?;
-    let sec: u64 = s[17..19].parse().ok()?;
 
     // Days from epoch (1970-01-01) to given date: simplified but sufficient for
     // timestamps in range 2020-2099. Not accounting for leap seconds.
@@ -4733,6 +4731,15 @@ mod tests {
 
     #[test]
     fn test_iso8601_to_unix_secs() {
+        for bad in [
+            "2026-13-01T00:00:00Z",
+            "2026-00-01T00:00:00Z",
+            "2026-01-00T00:00:00Z",
+            "202\u{e9}-01-01T00:00:00Z",
+            "",
+        ] {
+            assert_eq!(iso8601_to_unix_secs(bad), None, "{bad}");
+        }
         // 2026-07-09T15:18:06Z: known offset from epoch
         let result = iso8601_to_unix_secs("2026-07-09T15:18:06.407Z");
         assert!(result.is_some());

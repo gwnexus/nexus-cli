@@ -243,7 +243,7 @@ impl CleanupReport {
 /// renders); `None` when it cannot be read. Only `Pristine` is evidence on
 /// which a file outside a projection plan is deleted without `--force`.
 pub(crate) fn file_origin(workspace: &Path, ctx: &CleanupContext, rel: &str) -> Option<Origin> {
-    let Ok(bytes) = fs::read(workspace.join(rel)) else {
+    let Ok(bytes) = read_regular(&workspace.join(rel)) else {
         return None;
     };
     let sync_manifest = super::sync::load_manifest_pub(workspace);
@@ -335,6 +335,14 @@ impl Records<'_> {
             Origin::Unknown
         }
     }
+}
+
+/// The content of a regular file: a named pipe would wait for a writer.
+fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    fs::read(path)
 }
 
 /// All files below `dir` (workspace-relative, `/`-separated), skipping
@@ -452,7 +460,7 @@ fn plan_opencode(workspace: &Path, ctx: &CleanupContext, records: &Records) -> V
                     });
                     continue;
                 }
-                let Ok(bytes) = fs::read(workspace.join(&rel)) else {
+                let Ok(bytes) = read_regular(&workspace.join(&rel)) else {
                     continue;
                 };
                 if rel == ".opencode/.gitignore" {
@@ -529,7 +537,7 @@ fn plan_opencode(workspace: &Path, ctx: &CleanupContext, records: &Records) -> V
             });
             continue;
         }
-        let Ok(bytes) = fs::read(workspace.join(rel)) else {
+        let Ok(bytes) = read_regular(&workspace.join(rel)) else {
             actions.push(Action::Keep {
                 path: (*rel).into(),
                 reason: KeepReason::Modified,
@@ -741,7 +749,7 @@ fn plan_claude(
                 });
                 continue;
             }
-            let Ok(bytes) = fs::read(workspace.join(&entry.target_path)) else {
+            let Ok(bytes) = read_regular(&workspace.join(&entry.target_path)) else {
                 continue;
             };
             let pristine = sha256_hex_bytes(&bytes) == entry.file_sha256;
@@ -810,7 +818,7 @@ fn plan_claude(
         if super::pull::validate_agent_file_target_path(workspace, &rel).is_err() {
             continue;
         }
-        let Ok(bytes) = fs::read(workspace.join(&rel)) else {
+        let Ok(bytes) = read_regular(&workspace.join(&rel)) else {
             continue;
         };
         // Actor sub-agent files an older CLI wrote without a record: their
@@ -835,7 +843,7 @@ fn plan_claude(
         if planned.contains(&rel) || ctx.keep.contains(&rel) || !workspace.join(&rel).is_file() {
             continue;
         }
-        let Ok(bytes) = fs::read(workspace.join(&rel)) else {
+        let Ok(bytes) = read_regular(&workspace.join(&rel)) else {
             continue;
         };
         actions.push(match records.origin(&rel, &bytes, true) {
@@ -1769,6 +1777,18 @@ mod tests {
             }))
             .unwrap(),
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_named_pipe_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("p");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert!(read_regular(&pipe).is_err());
+        fs::write(dir.path().join("f"), "x").unwrap();
+        assert_eq!(read_regular(&dir.path().join("f")).unwrap(), b"x");
     }
 
     #[test]

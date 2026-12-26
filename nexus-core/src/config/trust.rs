@@ -49,9 +49,30 @@ pub const GIT_LOCATION_VARS: &[&str] = &[
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 ];
 
+/// The exit status of `child`, or `None` when it had to be stopped.
+fn wait_at_most(
+    mut child: std::process::Child,
+    limit: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    let end = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// Whether git tracks `path`: `Some(true)` tracked, `Some(false)` confirmed
 /// untracked (or outside any repository), `None` when git could not tell
-/// (not installed, unreadable index, refused repository). Parent
+/// (not installed, unreadable index, refused repository, no answer in 10 s). Parent
 /// directories that do not exist (yet) are fine: git runs in the nearest
 /// existing ancestor and checks the path relative to it, so an index entry
 /// for a file whose directory was removed still counts as tracked. A
@@ -87,7 +108,7 @@ pub fn git_tracking(path: &Path) -> Option<bool> {
     for var in GIT_LOCATION_VARS {
         git.env_remove(var);
     }
-    let status = git
+    let child = git
         .arg("-C")
         .arg(dir)
         .args(["ls-files", "--error-unmatch", "--"])
@@ -95,8 +116,9 @@ pub fn git_tracking(path: &Path) -> Option<bool> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .spawn()
         .ok()?;
+    let status = wait_at_most(child, std::time::Duration::from_secs(10))?;
     // `--error-unmatch` exits 1 for an untracked path; other codes are
     // failures (no repository after all, dubious ownership, broken index).
     match status.code() {
