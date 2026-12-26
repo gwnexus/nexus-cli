@@ -106,17 +106,8 @@ fn setting<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 /// Parse the uncommented `copy_command`, `copy_on_select` and `mouse_mode`.
 pub(crate) fn parse_settings(kdl: &str) -> ClipboardSettings {
     let mut out = ClipboardSettings::default();
-    let mut in_block_comment = false;
-    for line in kdl.lines() {
+    for (_, line) in super::zellij_guard::active_lines(kdl) {
         let trimmed = line.trim();
-        if in_block_comment {
-            in_block_comment = !trimmed.contains("*/");
-            continue;
-        }
-        if trimmed.starts_with("/*") {
-            in_block_comment = !trimmed.contains("*/");
-            continue;
-        }
         if let Some(v) = setting(trimmed, "copy_command") {
             out.copy_command = Some(v.to_string());
         } else if let Some(v) = setting(trimmed, "copy_on_select") {
@@ -183,6 +174,15 @@ pub(crate) fn evaluate(settings: &ClipboardSettings, host: &ClipboardHost) -> Ve
         return verdict(Level::Ok, format!("copy_command \"{cmd}\""), None, None);
     }
     if host.ssh {
+        if host.terminal.as_deref().map(terminal_kind) == Some(TermKind::AppleTerm) {
+            // A copy command would run on the remote host: nothing to offer.
+            return verdict(
+                Level::Warn,
+                "Terminal.app does not support OSC 52, so a copy over SSH does not arrive".into(),
+                None,
+                None,
+            );
+        }
         return verdict(
             Level::Ok,
             "OSC 52 (over SSH, the local terminal receives the copy)".into(),
@@ -289,10 +289,18 @@ pub(crate) struct ConfigTarget {
 
 pub(crate) fn config_target(source: &ZellijConfigSource, workspace: &Path) -> Option<ConfigTarget> {
     let target = match source {
-        ZellijConfigSource::Env(p) => ConfigTarget {
-            path: PathBuf::from(p),
-            writable: true,
-        },
+        ZellijConfigSource::Env(p) => {
+            // The variable may name a file Nexus manages, also through a link.
+            let managed = workspace.join(super::run::resolve_agentic_root(workspace));
+            let real = |p: &Path| p.canonicalize().ok();
+            let inside = real(Path::new(p))
+                .zip(real(&managed))
+                .is_some_and(|(file, root)| file.starts_with(root));
+            ConfigTarget {
+                path: PathBuf::from(p),
+                writable: !inside,
+            }
+        }
         ZellijConfigSource::Project(rel) => ConfigTarget {
             path: workspace.join(rel),
             writable: false,
@@ -346,12 +354,14 @@ pub(crate) fn apply_fix(current: Option<&str>, line: &str) -> Option<String> {
         return None;
     }
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let template = lines.iter().position(|l| {
-        l.trim()
-            .strip_prefix("//")
-            .map(str::trim_start)
-            .is_some_and(|rest| setting(rest, "copy_command") == setting(line, "copy_command"))
-    });
+    let template = super::zellij_guard::active_lines(text)
+        .find(|(_, l)| {
+            l.trim()
+                .strip_prefix("//")
+                .map(str::trim_start)
+                .is_some_and(|rest| setting(rest, "copy_command") == setting(line, "copy_command"))
+        })
+        .map(|(i, _)| i);
     match template {
         Some(i) => {
             let indent: String = lines[i].chars().take_while(|c| c.is_whitespace()).collect();
@@ -639,6 +649,37 @@ mod tests {
             let v = evaluate(&none, &ClipboardHost { ssh: true, ..host });
             assert_eq!(v.level, Level::Ok);
             assert_eq!(v.fix_line, None);
+        }
+    }
+
+    #[test]
+    fn test_ssh_from_terminal_app_is_reported() {
+        let host = ClipboardHost {
+            ssh: true,
+            terminal: Some("Apple_Terminal".into()),
+            ..mac_iterm()
+        };
+        let v = evaluate(&ClipboardSettings::default(), &host);
+        assert_eq!((v.level, v.fix_line), (Level::Warn, None));
+    }
+
+    #[test]
+    fn test_template_in_a_block_comment_is_not_used() {
+        let text = "/*\n// copy_command \"pbcopy\"\n*/\n";
+        let out = apply_fix(Some(text), "copy_command \"pbcopy\"").unwrap();
+        assert!(out.starts_with(text));
+        assert_eq!(parse_settings(&out).copy_command.as_deref(), Some("pbcopy"));
+    }
+
+    #[test]
+    fn test_override_naming_the_managed_config_is_not_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::create_dir_all(ws.join(".nexus/claude")).unwrap();
+        for (file, writable) in [(".nexus/claude/z.kdl", false), ("mine.kdl", true)] {
+            std::fs::write(ws.join(file), "").unwrap();
+            let source = ZellijConfigSource::Env(ws.join(file).display().to_string());
+            assert_eq!(config_target(&source, ws).unwrap().writable, writable);
         }
     }
 

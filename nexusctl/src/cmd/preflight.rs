@@ -135,22 +135,17 @@ fn check_claude() -> CheckResult {
     }
 }
 
-/// Does the linked project's `agent_owner` include Claude Code?
+/// Does the linked project start Claude Code? The rule of `nexus run`.
 fn project_wants_claude() -> bool {
-    matches!(
-        nexus_core::config::load_agent_owner(None).as_deref(),
-        Some("claude-cli") | Some("both")
-    )
+    nexus_core::config::is_claude_owner(nexus_core::config::load_agent_owner(None).as_deref())
 }
 
 /// Check: Nexus CLI config
-fn check_config() -> (CheckResult, Option<Config>) {
+/// `api_url` is the one the checks use, which may differ from the saved one.
+fn check_config(api_url: &str) -> (CheckResult, Option<Config>) {
     match Config::load_effective(None) {
         Ok(cfg) => (
-            CheckResult::Pass(format!(
-                "api_url={}, mcp_source={}",
-                cfg.api_url, cfg.mcp_source
-            )),
+            CheckResult::Pass(format!("api_url={api_url}, mcp_source={}", cfg.mcp_source)),
             Some(cfg),
         ),
         Err(e) => (
@@ -313,7 +308,7 @@ fn check_mcp_configs() -> CheckResult {
 
     let mut found = Vec::new();
     for (path, name) in &locations {
-        if cwd.join(path).exists() {
+        if cwd.join(path).is_file() {
             found.push(*name);
         }
     }
@@ -344,7 +339,7 @@ pub async fn run(api_url: &str, live: bool, json: bool) -> anyhow::Result<()> {
     print_check("npm", &npm);
     let npx = check_npx();
     print_check("npx", &npx);
-    // Only surfaced for claude-cli / both projects: an OpenCode-only workspace
+    // Only surfaced for claude-cli projects: an OpenCode-only workspace
     // has no reason to require the Claude binary.
     let claude = project_wants_claude().then(check_claude);
     if let Some(ref c) = claude {
@@ -354,7 +349,7 @@ pub async fn run(api_url: &str, live: bool, json: bool) -> anyhow::Result<()> {
 
     // ── Config & Auth ──
     println!("  {}", style("Configuration").bold().underlined());
-    let (config_check, _config) = check_config();
+    let (config_check, _config) = check_config(api_url);
     print_check("config", &config_check);
     let (creds_check, token) = check_credentials();
     print_check("credentials", &creds_check);
