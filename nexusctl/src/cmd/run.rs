@@ -1247,7 +1247,7 @@ pub async fn run(
                 .await
                 .unwrap_or_default();
                 let (token_stats, activity_stats) = if !no_db {
-                    fetch_session_stats(api_url, &workspace).await
+                    fetch_session_stats(api_url, &workspace, run_start_ms).await
                 } else {
                     (None, None)
                 };
@@ -3284,10 +3284,46 @@ impl ActivityStats {
     }
 }
 
+/// With more open sessions than this no stats are looked up.
+const MAX_OPEN_SESSIONS: usize = 5;
+
+fn session_entries(session: &serde_json::Value) -> Vec<serde_json::Value> {
+    session
+        .get("entries")
+        .or_else(|| session.get("document").and_then(|d| d.get("entries")))
+        .or_else(|| session.get("session").and_then(|s| s.get("entries")))
+        .and_then(|e| e.as_array())
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The entries of the session this start worked in: the only open one, or
+/// the only one written to since the start. `None` when that is not clear,
+/// so the totals of another session are never shown.
+fn session_of_start(
+    mut sessions: Vec<Vec<serde_json::Value>>,
+    run_start_ms: u64,
+) -> Option<Vec<serde_json::Value>> {
+    if sessions.len() > 1 {
+        let written = |entry: &serde_json::Value| {
+            ["created_at", "updated_at"]
+                .iter()
+                .filter_map(|k| iso8601_to_unix_ms(entry.get(k)?.as_str()?))
+                .any(|at| at >= run_start_ms)
+        };
+        sessions.retain(|entries| entries.iter().any(written));
+    }
+    match sessions.len() {
+        1 => sessions.pop(),
+        _ => None,
+    }
+}
+
 /// Fetch token and activity stats from the Nexus session (best effort).
 async fn fetch_session_stats(
     api_url: &str,
     workspace: &Path,
+    run_start_ms: u64,
 ) -> (Option<TokenStats>, Option<ActivityStats>) {
     let token = match resolve_token() {
         Some(t) => t,
@@ -3302,39 +3338,33 @@ async fn fetch_session_stats(
         return (None, None);
     }
 
-    // 1. Find the open session for this project
+    // 1. The open sessions of this project
     let session_list = match client.list_sessions(&project_id, None).await {
         Ok(v) => v,
         Err(_) => return (None, None),
     };
-
-    let session_id = session_list
+    let ids: Vec<&str> = session_list
         .get("sessions")
         .and_then(|s| s.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|s| s.get("id"))
-        .and_then(|v| v.as_str());
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("id")?.as_str())
+        .collect();
+    if ids.len() > MAX_OPEN_SESSIONS {
+        return (None, None);
+    }
 
-    let session_id = match session_id {
-        Some(id) => id.to_string(),
-        None => return (None, None),
-    };
-
-    // 2. Fetch full session with entries
-    let session_data = match client.get_session(&session_id).await {
-        Ok(v) => v,
-        Err(_) => return (None, None),
-    };
-
-    let entries = session_data
-        .get("entries")
-        .or_else(|| session_data.get("document").and_then(|d| d.get("entries")))
-        .or_else(|| session_data.get("session").and_then(|s| s.get("entries")))
-        .and_then(|e| e.as_array());
-
-    let entries = match entries {
-        Some(e) => e,
-        None => return (None, None),
+    // 2. Fetch them with their entries; one that cannot be read could be
+    // the right one, so there is no answer then.
+    let mut sessions = Vec::new();
+    for id in ids {
+        match client.get_session(id).await {
+            Ok(v) => sessions.push(session_entries(&v)),
+            Err(_) => return (None, None),
+        }
+    }
+    let Some(entries) = session_of_start(sessions, run_start_ms) else {
+        return (None, None);
     };
 
     // 3. Extract latest cost_snapshot
@@ -3372,7 +3402,7 @@ async fn fetch_session_stats(
         notes: 0,
     };
 
-    for entry in entries {
+    for entry in &entries {
         let entry_type = entry
             .get("entry_type")
             .and_then(|v| v.as_str())
@@ -5856,6 +5886,28 @@ mod tests {
         assert!(!sees(Some(""), &files));
         assert!(!sees(None, &empty));
         assert!(!sees(None, &[]));
+    }
+
+    #[test]
+    fn test_session_of_start_never_picks_another_session() {
+        let start = iso8601_to_unix_ms("2026-01-02T10:00:00+00:00").unwrap();
+        let entry = |id: &str, at: &str| serde_json::json!({"id": id, "created_at": at});
+        let old = vec![entry("old", "2026-01-02T09:59:59.5+00:00")];
+        let new = vec![entry("new", "2026-01-02T10:00:01.123456+00:00")];
+        // An entry that was updated in place counts too.
+        let mut updated = entry("updated", "2026-01-01T00:00:00+00:00");
+        updated["updated_at"] = "2026-01-02T10:05:00Z".into();
+        let updated = vec![updated];
+
+        let pick = |all: &[&Vec<serde_json::Value>]| {
+            session_of_start(all.iter().map(|s| s.to_vec()).collect(), start)
+        };
+        assert_eq!(pick(&[&old]), Some(old.clone()));
+        assert_eq!(pick(&[&old, &new]), Some(new.clone()));
+        assert_eq!(pick(&[&updated, &old]), Some(updated.clone()));
+        assert_eq!(pick(&[&new, &updated]), None);
+        assert_eq!(pick(&[&old, &old]), None);
+        assert_eq!(pick(&[]), None);
     }
 
     #[test]
