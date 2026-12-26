@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.2] - 2026-12-26
+
 ### Fixed
 - **`nexus run --no-db` sends nothing,** the checks before the start included.
 - **A program without execute permission no longer counts as installed** in `nexus run`, `nexus doctor` and the plugin requirements.
