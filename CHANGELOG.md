@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A slow or broken helper no longer holds up a command.** git and desktop notifications have a time limit in the session lookup, the code report and the dispatch manager. The plugin check before a start takes at most two minutes in total; the rest follows with the next start or `nexus pull`.
+- **`nexus run` starts in three more cases:** Nexus sends an unusable variable name, an env file is a named pipe, or the GitHub profile cannot be set up (the shell's own login is then used).
+- **Every answer is limited to 8 MiB,** now also errors, settings changes, avatars and plugin downloads.
+- **`nexus pull` and `nexus init` keep `.nexus/env`** when the export fails.
+- **A failed change keeps what worked:** the commit-msg hook is replaced in one step, and the runner of an earlier version stays in use until its move is complete.
+
 ## [0.56.0] - 2026-12-26
 
 ### Security

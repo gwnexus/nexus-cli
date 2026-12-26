@@ -26,9 +26,9 @@ pub fn runtime_details(
     let managed =
         super::claude_plugins::managed_plugins(lock.as_ref().and_then(|l| l.settings.as_ref()));
     let installed_by_nexus = lock.map(|l| l.plugins).unwrap_or_default();
-    let installed = super::claude_plugins::list_installed(&super::claude_plugins::SystemClaude {
-        workspace: workspace.to_path_buf(),
-    });
+    let installed = super::claude_plugins::list_installed(
+        &super::claude_plugins::SystemClaude::new(workspace, None),
+    );
     let scope_of = |id: &str| {
         installed
             .as_ref()

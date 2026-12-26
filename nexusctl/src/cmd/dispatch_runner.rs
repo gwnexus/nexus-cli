@@ -177,16 +177,18 @@ pub(crate) fn migrate_legacy(config_dir: &Path) -> anyhow::Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(e.into()),
     };
-    if !in_place {
-        write_private(&paths.runner_file, &fs::read_to_string(&legacy)?)?;
-    }
+    // The state first and only copied: until the runner file is in place,
+    // the earlier pair stays complete and in use.
     let old_state = paths.state_dir.join("runner.json");
     let new_state = paths.hub_dir.join("runner.json");
     if old_state.exists() && !new_state.exists() {
-        fs::create_dir_all(&paths.hub_dir)?;
-        fs::rename(&old_state, &new_state)?;
+        write_private(&new_state, &fs::read_to_string(&old_state)?)?;
+    }
+    if !in_place {
+        write_private(&paths.runner_file, &fs::read_to_string(&legacy)?)?;
     }
     fs::remove_file(&legacy)?;
+    let _ = fs::remove_file(&old_state);
     Ok(true)
 }
 
@@ -484,7 +486,13 @@ pub async fn register(api_url: &str, opts: RegisterOptions<'_>) -> anyhow::Resul
             .filter(|p| same_hub(&p.api_url, api_url))
             .is_some_and(|p| p.notice_titles),
     };
-    save_runner_file(&path, &file)?;
+    save_runner_file(&path, &file).with_context(|| {
+        format!(
+            "Nexus registered the runner, but {} could not be written, so its token is lost; \
+             fix that and run 'nexus dispatch runner register' again",
+            path.display()
+        )
+    })?;
     if paths.runner_file != path {
         let _ = fs::remove_file(&paths.runner_file);
     }
@@ -971,6 +979,24 @@ mod tests {
         let aside = format!("{}.invalid", paths.runner_file.display());
         assert_eq!(fs::read_to_string(aside).unwrap(), "{ cut off");
         assert_eq!(all_runners_in(c).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_failed_migration_keeps_the_earlier_pair_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = dir.path();
+        let paths = hub_paths_in(c, PROD);
+        write_private(&c.join(LEGACY_RUNNER_FILE), &runner(PROD, "r-old")).unwrap();
+        write_private(&paths.state_dir.join("runner.json"), "{}").unwrap();
+        // The hub's state directory cannot be created.
+        fs::write(paths.state_dir.join("hubs"), "").unwrap();
+        assert!(migrate_legacy(c).is_err());
+        assert!(!paths.runner_file.exists());
+        assert!(c.join(LEGACY_RUNNER_FILE).exists());
+        fs::remove_file(paths.state_dir.join("hubs")).unwrap();
+        assert!(migrate_legacy(c).unwrap());
+        assert!(paths.runner_file.exists() && paths.hub_dir.join("runner.json").exists());
+        assert!(!paths.state_dir.join("runner.json").exists());
     }
 
     #[test]

@@ -839,23 +839,20 @@ pub(crate) type DesktopNotify = fn(&str) -> bool;
 /// Desktop notification, best effort.
 fn desktop_notify(text: &str) -> bool {
     let quoted = text.replace('\\', "\\\\").replace('"', "\\\"");
-    let status = if cfg!(target_os = "macos") {
-        std::process::Command::new("osascript")
-            .args([
-                "-e",
-                &format!("display notification \"{quoted}\" with title \"Nexus\""),
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
+    let mut command = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("osascript");
+        c.args([
+            "-e",
+            &format!("display notification \"{quoted}\" with title \"Nexus\""),
+        ]);
+        c
     } else {
-        std::process::Command::new("notify-send")
-            .args(["Nexus", text])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
+        let mut c = std::process::Command::new("notify-send");
+        c.args(["Nexus", text]);
+        c
     };
-    status.is_ok_and(|s| s.success())
+    // A helper that hangs must not hold up the next heartbeat.
+    super::bounded::output(&mut command, Duration::from_secs(5)).is_ok_and(|o| o.status.success())
 }
 
 // ---------------------------------------------------------------------------

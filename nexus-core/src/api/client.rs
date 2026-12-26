@@ -530,14 +530,14 @@ impl NexusClient {
                 }
             }))
             .build()?;
-        let resp = client.get(url).send().await?;
+        let mut resp = client.get(url).send().await?;
         if !resp.status().is_success() {
             return Err(Error::Api(format!(
                 "Avatar download failed: HTTP {}",
                 resp.status()
             )));
         }
-        Ok(resp.bytes().await?.to_vec())
+        read_bounded_body(&mut resp).await
     }
 
     /// Import actor profiles into the Actor Registry via `POST /api/mcp/actors`.
@@ -684,12 +684,14 @@ impl NexusClient {
         if let Some(ref mid) = self.machine_id {
             req = req.header("X-Nexus-Machine-Id", mid);
         }
-        let resp = req.send().await?;
+        let mut resp = req.send().await?;
         let status = resp.status();
         if status.is_success() {
-            return Ok(SettingsPatchOutcome::Applied(Box::new(resp.json().await?)));
+            return Ok(SettingsPatchOutcome::Applied(Box::new(
+                read_bounded_json(&mut resp).await?,
+            )));
         }
-        let value: serde_json::Value = resp.json().await.unwrap_or_default();
+        let value: serde_json::Value = read_bounded_json(&mut resp).await.unwrap_or_default();
         let error = value
             .get("error")
             .and_then(|e| e.as_str())
@@ -770,14 +772,14 @@ impl NexusClient {
         if let Some(ref mid) = self.machine_id {
             req = req.header("X-Nexus-Machine-Id", mid);
         }
-        let resp = req.send().await?;
+        let mut resp = req.send().await?;
         let status = resp.status();
         if status.is_success() {
             return Ok(ClassificationPatchOutcome::Done(Box::new(
-                resp.json().await?,
+                read_bounded_json(&mut resp).await?,
             )));
         }
-        let value: serde_json::Value = resp.json().await.unwrap_or_default();
+        let value: serde_json::Value = read_bounded_json(&mut resp).await.unwrap_or_default();
         let error = value
             .get("error")
             .and_then(|e| e.as_str())
@@ -888,7 +890,7 @@ impl NexusClient {
         }
 
         // Try to extract a structured error message from the body
-        let error_msg = match resp.json::<ApiError>().await {
+        let error_msg = match read_bounded_json::<ApiError>(&mut resp).await {
             Ok(api_err) => api_err.to_string(),
             Err(_) => format!("HTTP {}", status),
         };
@@ -1044,7 +1046,7 @@ impl NexusClient {
 }
 
 /// A response body, refused once it exceeds [`MAX_RESPONSE_BYTES`].
-async fn read_bounded_body(resp: &mut reqwest::Response) -> Result<Vec<u8>, Error> {
+pub async fn read_bounded_body(resp: &mut reqwest::Response) -> Result<Vec<u8>, Error> {
     if resp
         .content_length()
         .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
@@ -1059,6 +1061,20 @@ async fn read_bounded_body(resp: &mut reqwest::Response) -> Result<Vec<u8>, Erro
         }
     }
     Ok(body)
+}
+
+/// [`read_bounded_body`], decoded as JSON.
+async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+    resp: &mut reqwest::Response,
+) -> Result<T, Error> {
+    serde_json::from_slice(&read_bounded_body(resp).await?)
+        .map_err(|e| Error::Api(format!("invalid response body: {e}")))
+}
+
+/// [`read_bounded_body`] as text; anything but UTF-8 is an error.
+pub async fn read_bounded_text(resp: &mut reqwest::Response) -> Result<String, Error> {
+    String::from_utf8(read_bounded_body(resp).await?)
+        .map_err(|_| Error::Api("the response is not UTF-8 text".into()))
 }
 
 /// The `ws_push` request body. Base and force are only sent when set, so

@@ -103,3 +103,33 @@ async fn test_export_executables_are_parsed() {
     assert_eq!(export.executables[0].kind, "skill_script");
     assert_eq!(export.executables[0].command, None);
 }
+
+/// Error bodies, PATCH answers and avatars have the same limit.
+#[tokio::test]
+async fn test_other_bodies_over_cap_are_refused() {
+    let big_error = format!(r#"{{"error":"{}"}}"#, "x".repeat(MAX_RESPONSE_BYTES));
+    for chunked in [false, true] {
+        let url = stub("500 Internal Server Error", big_error.clone(), chunked).await;
+        let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+        let err = client.export_skills("p").await.unwrap_err().to_string();
+        assert!(err.contains("HTTP 500") && err.len() < 200, "{}", err.len());
+
+        let url = stub("200 OK", oversized(), chunked).await;
+        let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+        let err = client
+            .patch_project_settings("p", &serde_json::Map::new(), true, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("exceeds 8 MiB"), "{err}");
+
+        let url = stub("200 OK", oversized(), chunked).await;
+        let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+        let err = client
+            .download_actor_avatar(&format!("{url}/a.png"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("exceeds 8 MiB"), "{err}");
+    }
+}

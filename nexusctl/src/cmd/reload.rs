@@ -163,6 +163,10 @@ fn collect(workspace: &Path, path: &Path, agentic_root: &str, out: &mut BTreeMap
     if area_of(&rel, agentic_root).is_none() {
         return;
     }
+    // A named pipe would wait for a writer.
+    if !path.is_file() {
+        return;
+    }
     if let Ok(bytes) = std::fs::read(path) {
         // The bytes, not lossy text: two invalid byte sequences can decode
         // to the same replacement text.
@@ -213,9 +217,7 @@ pub(crate) fn change_counts(
 /// Plugin versions this workspace sees (user scope and this project),
 /// `None` when the inventory is unavailable.
 fn plugin_versions(workspace: &Path) -> Option<BTreeMap<String, String>> {
-    let cli = SystemClaude {
-        workspace: workspace.to_path_buf(),
-    };
+    let cli = SystemClaude::new(workspace, None);
     claude_plugins::list_installed(&cli).map(|installed| plugin_snapshot(&installed, workspace))
 }
 
@@ -404,7 +406,7 @@ pub async fn run(api_url: &str, opts: ReloadOptions<'_>) -> anyhow::Result<()> {
     // with --force.
     if !opts.force {
         let spec = claude_plugins::locked_spec(&workspace, &agentic_root);
-        claude_plugins::sync_workspace(&workspace, &agentic_root, spec.as_ref());
+        claude_plugins::sync_workspace(&workspace, &agentic_root, spec.as_ref(), None);
     }
 
     let after = snapshot(&workspace, &agentic_root);
@@ -579,6 +581,21 @@ mod tests {
             change_counts(&items(&["b", "c"]), &before, &after),
             "2 removed"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_snapshot_skips_a_named_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = dir.path().join(".claude/rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::write(rules.join("a.md"), "a").unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(rules.join("pipe.md"))
+            .status();
+        assert!(made.unwrap().success());
+        let snap = snapshot(dir.path(), ".nexus");
+        assert_eq!(snap.keys().collect::<Vec<_>>(), [".claude/rules/a.md"]);
     }
 
     #[test]

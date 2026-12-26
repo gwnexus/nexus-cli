@@ -288,13 +288,16 @@ fn release_line_of(branch: &str) -> Option<&str> {
 
 /// The checked-out branch of `workspace`, `None` outside git or detached.
 fn current_branch(workspace: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(workspace)
-        .args(["branch", "--show-current"])
-        .output()
-        .ok()?;
-    let branch = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    let out = super::bounded::output(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(workspace)
+            .args(["branch", "--show-current"]),
+        // Within the 3 s of the whole session lookup.
+        std::time::Duration::from_secs(2),
+    )
+    .ok()?;
+    let branch = out.stdout.trim().to_string();
     (out.status.success() && !branch.is_empty()).then_some(branch)
 }
 
@@ -1207,10 +1210,11 @@ pub(crate) async fn doctor_checks(workspace: &Path) -> Vec<(&'static str, CheckR
     rows.push((
         "lane models",
         match models {
-            Ok(r) if r.status().is_success() => {
-                let ids = r
-                    .json::<serde_json::Value>()
+            Ok(mut r) if r.status().is_success() => {
+                let ids = nexus_core::api::read_bounded_body(&mut r)
                     .await
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
                     .map(|b| model_ids(&b))
                     .unwrap_or_default();
                 let missing: Vec<String> = cache
