@@ -38,6 +38,28 @@ cargo clippy --workspace -- -D warnings
 - Write clear commit messages following [Conventional Commits](https://www.conventionalcommits.org/)
 - Describe changes on their own terms: no references to internal decision records or work items in code, docs, changelog or commit messages (`scripts/ci/internal_refs_check.sh` checks tracked files in CI)
 
+### From pull request to `main`
+
+1. Branch from `main` and open the pull request against `main`. User-visible changes also update `README.md` and add an entry under `## [Unreleased]` in `CHANGELOG.md`.
+2. CI has to be green: formatting, clippy, the tests on Linux and macOS, the build with the minimum Rust version, the secret scan and the internal references check.
+3. Pull requests are squashed into one commit; its message follows Conventional Commits.
+
+Maintainers may commit changes that only touch documentation directly to `main`.
+
+### Review findings
+
+CodeRabbit may review a pull request. `@coderabbitai review` asks for a review, `@coderabbitai pause` and `@coderabbitai resume` stop and restart the automatic ones, and `@coderabbitai ignore` in the description skips the pull request.
+
+Check a finding against the code first, then do one of these:
+
+- **Fix it** in the same pull request, with a test where behaviour changes.
+- **Defer it** to an issue when it is outside the scope of the pull request.
+- **Dismiss it** with a short reason when it does not hold.
+
+### Releases
+
+The version bump and the changelog heading go through a pull request of their own. Maintainers then tag that commit on `main` with a signed tag once its CI is green; the tag starts the release build.
+
 ## Reporting Bugs
 
 Open an issue on GitHub with:
