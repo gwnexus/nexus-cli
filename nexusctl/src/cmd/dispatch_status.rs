@@ -604,7 +604,7 @@ fn process_alive(pid: u32) -> bool {
 
 /// The listener state of `api_url`'s hub.
 fn runner_path(api_url: &str) -> Option<std::path::PathBuf> {
-    super::dispatch_runner::hub_paths(api_url)
+    super::dispatch_runner::find_hub_paths(api_url)
         .ok()
         .map(|p| p.hub_dir.join("runner.json"))
 }
@@ -1312,16 +1312,25 @@ fn node_end(layout: &str, at: usize) -> Option<usize> {
     (depth == 0 && !quoted).then_some(layout.len())
 }
 
-/// The node header without its `size="..."` property, and that value.
+/// The node header without its `size="75%"` or `size=20` property, and
+/// that value.
 fn take_size(header: &str) -> (String, Option<String>) {
-    let Some(at) = header.find(" size=\"") else {
+    let Some(at) = header.find(" size=") else {
         return (header.to_string(), None);
     };
     let value_start = at + " size=".len();
-    let Some(close) = header[value_start + 1..].find('"') else {
+    let value = &header[value_start..];
+    let len = match value.strip_prefix('"') {
+        Some(quoted) => quoted.find('"').map(|close| close + 2),
+        None => {
+            let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+            (digits > 0).then_some(digits)
+        }
+    };
+    let Some(len) = len else {
         return (header.to_string(), None);
     };
-    let value_end = value_start + 1 + close + 1;
+    let value_end = value_start + len;
     (
         format!("{}{}", &header[..at], &header[value_end..]),
         Some(header[value_start..value_end].to_string()),
@@ -1565,6 +1574,27 @@ mod tests {
             7,
             NOW,
         )
+    }
+
+    #[test]
+    fn test_take_size_moves_both_forms() {
+        for (header, rest, size) in [
+            (
+                "pane size=\"75%\" name=\"claude\" {",
+                "pane name=\"claude\" {",
+                Some("\"75%\""),
+            ),
+            (
+                "pane name=\"claude\" size=20 {",
+                "pane name=\"claude\" {",
+                Some("20"),
+            ),
+            ("pane size=20", "pane", Some("20")),
+            ("pane name=\"claude\"", "pane name=\"claude\"", None),
+        ] {
+            let (left, found) = take_size(header);
+            assert_eq!((left.as_str(), found.as_deref()), (rest, size), "{header}");
+        }
     }
 
     #[test]
