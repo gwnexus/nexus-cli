@@ -1,28 +1,26 @@
 //! Tests for NexusClient construction and configuration.
 
-use nexus_core::api::NexusClient;
-
 #[test]
 fn test_client_new_with_https_url() {
-    let client = NexusClient::new("https://nexus.gatewarden.eu", Some("token".into()));
+    let client = crate::test_client("https://nexus.gatewarden.eu", Some("token".into()));
     assert!(client.is_ok());
 }
 
 #[test]
 fn test_client_new_with_localhost_http() {
-    let client = NexusClient::new("http://localhost:3000", Some("token".into()));
+    let client = crate::test_client("http://localhost:3000", Some("token".into()));
     assert!(client.is_ok(), "localhost should allow HTTP");
 }
 
 #[test]
 fn test_client_new_with_127_0_0_1_http() {
-    let client = NexusClient::new("http://127.0.0.1:3000", Some("token".into()));
+    let client = crate::test_client("http://127.0.0.1:3000", Some("token".into()));
     assert!(client.is_ok(), "127.0.0.1 should allow HTTP");
 }
 
 #[test]
 fn test_client_new_rejects_http_for_remote() {
-    let client = NexusClient::new("http://nexus.gatewarden.eu", Some("token".into()));
+    let client = crate::test_client("http://nexus.gatewarden.eu", Some("token".into()));
     assert!(client.is_err(), "remote URLs must use HTTPS");
     let err = client.unwrap_err().to_string();
     assert!(err.contains("HTTPS"), "error should mention HTTPS");
@@ -30,7 +28,7 @@ fn test_client_new_rejects_http_for_remote() {
 
 #[test]
 fn test_client_new_without_token() {
-    let client = NexusClient::new("https://nexus.gatewarden.eu", None);
+    let client = crate::test_client("https://nexus.gatewarden.eu", None);
     assert!(client.is_ok(), "token is optional at construction time");
 }
 
@@ -38,13 +36,13 @@ fn test_client_new_without_token() {
 fn test_client_new_strips_trailing_slash() {
     // This test validates that URLs are normalized (trailing slash stripped).
     // The actual stripping happens internally, so we verify construction succeeds.
-    let client = NexusClient::new("https://nexus.gatewarden.eu/", Some("token".into()));
+    let client = crate::test_client("https://nexus.gatewarden.eu/", Some("token".into()));
     assert!(client.is_ok());
 }
 
 #[test]
 fn test_client_set_token() {
-    let mut client = NexusClient::new("https://nexus.gatewarden.eu", None).unwrap();
+    let mut client = crate::test_client("https://nexus.gatewarden.eu", None).unwrap();
     client.set_token("nxs_pat_test_token".into());
     // No assertion needed beyond no panic - set_token is infallible
 }
@@ -90,7 +88,7 @@ async fn test_avatar_redirect_to_another_host_is_refused() {
     let (private, private_hits) = sequence_stub(|_| vec![svg_ok()]).await;
     let (api, api_hits) =
         sequence_stub(|_| vec![redirect_to(&format!("http://127.0.0.1:{private}/private"))]).await;
-    let client = NexusClient::new(&format!("http://localhost:{api}"), None).unwrap();
+    let client = crate::test_client(&format!("http://localhost:{api}"), None).unwrap();
     let got = client
         .download_actor_avatar(&format!("http://localhost:{api}/a.svg"))
         .await;
@@ -110,7 +108,7 @@ async fn redirect_chain(n: usize) -> Result<Vec<u8>, nexus_core::error::Error> {
         r
     })
     .await;
-    let client = NexusClient::new(&format!("http://localhost:{api}"), None).unwrap();
+    let client = crate::test_client(&format!("http://localhost:{api}"), None).unwrap();
     client
         .download_actor_avatar(&format!("http://localhost:{api}/a.svg"))
         .await
@@ -127,7 +125,7 @@ async fn test_avatar_follows_five_redirects_and_refuses_six() {
 async fn test_avatar_redirect_to_plain_http_elsewhere_is_refused() {
     // Not reachable: the policy refuses before connecting.
     let (api, _) = sequence_stub(|_| vec![redirect_to("http://cdn.supabase.co/a.svg")]).await;
-    let client = NexusClient::new(&format!("http://localhost:{api}"), None).unwrap();
+    let client = crate::test_client(&format!("http://localhost:{api}"), None).unwrap();
     let err = format!(
         "{:?}",
         client
@@ -147,7 +145,7 @@ async fn test_avatar_redirect_on_the_api_host_is_followed() {
         ]
     })
     .await;
-    let client = NexusClient::new(&format!("http://localhost:{api}"), None).unwrap();
+    let client = crate::test_client(&format!("http://localhost:{api}"), None).unwrap();
     let got = client
         .download_actor_avatar(&format!("http://localhost:{api}/a.svg"))
         .await

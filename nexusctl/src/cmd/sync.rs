@@ -231,27 +231,24 @@ pub fn update_local_script_manifest_after_pull(
 /// The machine-local scripts recorded in the sync manifest, as
 /// `(target_path, hash)`.
 pub fn local_script_manifest_entries(manifest: &serde_json::Value) -> Vec<(String, String)> {
-    let Some(obj) = manifest.as_object() else {
-        return Vec::new();
-    };
-    obj.values()
-        .filter(|e| e.get("kind").and_then(|k| k.as_str()) == Some(LOCAL_SCRIPT_KIND))
-        .filter_map(|e| {
-            Some((
-                e.get("target_path")?.as_str()?.to_string(),
-                e.get("hash")?.as_str()?.to_string(),
-            ))
-        })
+    local_scripts(manifest)
+        .map(|(path, hash)| (path.to_string(), hash.to_string()))
         .collect()
+}
+
+fn local_scripts(manifest: &serde_json::Value) -> impl Iterator<Item = (&str, &str)> {
+    manifest
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter(|e| e.get("kind").and_then(|k| k.as_str()) == Some(LOCAL_SCRIPT_KIND))
+        .filter_map(|e| Some((e.get("target_path")?.as_str()?, e.get("hash")?.as_str()?)))
 }
 
 /// Whether `path` is a machine-local script: the default path or one pull
 /// recorded as such. These are never pushed, shown or diffed.
 pub fn is_local_script(manifest: &serde_json::Value, path: &str) -> bool {
-    path == DEFAULT_LOCAL_SCRIPT
-        || local_script_manifest_entries(manifest)
-            .iter()
-            .any(|(p, _)| p == path)
+    path == DEFAULT_LOCAL_SCRIPT || local_scripts(manifest).any(|(p, _)| p == path)
 }
 
 /// The devbox workspace files recorded in the sync manifest, as

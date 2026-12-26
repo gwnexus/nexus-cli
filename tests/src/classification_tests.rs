@@ -1,7 +1,7 @@
 //! `nexus classification` backend contract:
 //! `GET`/`PATCH /api/mcp/projects/{id}/classification` against a local stub.
 
-use nexus_core::api::{ClassificationPatchOutcome, NexusClient};
+use nexus_core::api::ClassificationPatchOutcome;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -68,7 +68,7 @@ const PLAN: &str = r#"{
 #[tokio::test]
 async fn test_get_classification() {
     let (url, req) = stub("200 OK", CLASSIFICATION).await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let c = client.get_project_classification("p1").await.unwrap();
     assert_eq!(c.gateway_classification, "restricted");
     assert_eq!(c.customer.unwrap().level.as_deref(), Some("internal"));
@@ -86,7 +86,7 @@ async fn test_get_classification() {
 #[tokio::test]
 async fn test_patch_classification_plan_sends_level_reason_revision() {
     let (url, req) = stub("200 OK", PLAN).await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let outcome = client
         .patch_project_classification(
             "p1",
@@ -125,7 +125,7 @@ const FORCED_PLAN: &str = r#"{
 #[tokio::test]
 async fn test_patch_classification_force_sends_force_and_reads_override() {
     let (url, req) = stub("200 OK", FORCED_PLAN).await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let outcome = client
         .patch_project_classification("p1", "internal", Some("lane test"), true, true, "rev-1")
         .await
@@ -146,7 +146,7 @@ async fn test_patch_classification_force_sends_force_and_reads_override() {
 #[tokio::test]
 async fn test_patch_classification_without_force_omits_it() {
     let (url, req) = stub("200 OK", PLAN).await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     client
         .patch_project_classification("p1", "confidential", None, false, false, "rev-1")
         .await
@@ -160,7 +160,7 @@ async fn test_patch_classification_without_force_omits_it() {
 #[tokio::test]
 async fn test_patch_classification_conflict_and_reason_required() {
     let (url, _) = stub("409 Conflict", r#"{"error": "revision mismatch"}"#).await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     assert_eq!(
         client
             .patch_project_classification("p1", "public", None, false, false, "rev-1")
@@ -173,7 +173,7 @@ async fn test_patch_classification_conflict_and_reason_required() {
         r#"{"error": "reason required"}"#,
     )
     .await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     assert_eq!(
         client
             .patch_project_classification("p1", "public", None, false, false, "rev-1")
@@ -182,7 +182,7 @@ async fn test_patch_classification_conflict_and_reason_required() {
         ClassificationPatchOutcome::ReasonRequired("reason required".into())
     );
     let (url, _) = stub("403 Forbidden", r#"{"error": "project.manage required"}"#).await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     assert!(matches!(
         client
             .patch_project_classification("p1", "public", None, false, false, "rev-1")

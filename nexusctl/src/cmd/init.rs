@@ -208,7 +208,7 @@ pub async fn run(
                     create_claude_dir(&target, project_name, default_agentic_root)?;
                     create_agents_md(&target, project_name, force, default_agentic_root)?;
                     append_gitignore(&target)?;
-                    super::vault::print_report(&super::vault::scaffold(&target, None));
+                    super::vault::scaffold_and_report(&target, None).await?;
 
                     print_done(false);
                     return Ok(());
@@ -797,7 +797,7 @@ pub async fn run(
         append_gitignore(&target)?;
     }
 
-    super::vault::print_report(&super::vault::scaffold(&target, shadow_level.as_deref()));
+    super::vault::scaffold_and_report(&target, shadow_level.as_deref()).await?;
     print_done(server_aware);
     Ok(())
 }

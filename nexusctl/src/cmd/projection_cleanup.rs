@@ -1628,23 +1628,16 @@ fn summarize_reasons(kept: &[(String, KeepReason)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_dir::TestDir;
     use super::*;
     use nexus_core::api::{
         CcxBundleInfo, ClaudeHookAdapter, ClaudeHookEvent, ClaudeSettingsSpec, ExportedActorFile,
         ExportedAgentFile, ExportedSkill,
     };
     use nexus_core::hash::sha256_hex_normalized;
-    use std::path::PathBuf;
 
-    fn temp_dir(suffix: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "nexus-projection-cleanup-{}-{}",
-            std::process::id(),
-            suffix
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(suffix: &str) -> TestDir {
+        TestDir::new(suffix)
     }
 
     fn put(dir: &Path, rel: &str, content: &str) {
@@ -1847,7 +1840,6 @@ mod tests {
             .all(|a| matches!(a, Action::Keep { .. })));
         let report = apply(&dir, &again, &ctx(false)).unwrap();
         assert!(report.removed.is_empty() && report.rewritten.is_empty());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1867,7 +1859,6 @@ mod tests {
         assert!(pulled.keys().all(|k| !k.starts_with(".opencode/")));
         // Nothing left afterwards.
         assert!(!plan(&dir, Projection::OpenCode, &ctx(true)).has_leftovers());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1885,7 +1876,6 @@ mod tests {
             .iter()
             .any(|(p, r)| p == ".opencode/" && *r == KeepReason::GitMetadata));
         assert!(dir.join(".opencode/vendor/x/.git/HEAD").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -1907,7 +1897,6 @@ mod tests {
             .iter()
             .any(|(p, r)| p == ".nexus/claude/manifest.lock.json" && *r == KeepReason::Linked));
         assert!(outside.path().join("manifest.lock.json").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -1935,7 +1924,6 @@ mod tests {
             fs::read_to_string(outside.path().join("mcp.json")).unwrap(),
             "{\"mcpServers\":{}}"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -1963,7 +1951,6 @@ mod tests {
         let lock = ccx::load_lock(&dir, ".nexus").unwrap();
         assert!(lock.settings.is_some());
         assert_eq!(lock.hooks.len(), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Give every Nexus session-guard hook in settings.json a timeout, as an
@@ -2002,7 +1989,6 @@ mod tests {
         assert!(report.kept.iter().any(|(p, r)| {
             p == ".claude/hooks/nexus-session-guard.mjs" && *r == KeepReason::InUse
         }));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2015,7 +2001,6 @@ mod tests {
         if dir.join(".claude/settings.json").exists() {
             assert!(!read(&dir, ".claude/settings.json").contains("nexus-session-guard.mjs"));
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2033,7 +2018,6 @@ mod tests {
         if dir.join(".claude/settings.json").exists() {
             assert!(!read(&dir, ".claude/settings.json").contains("nexus-session-guard.mjs"));
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Turn the workspace's lock into one an older CLI wrote: no settings
@@ -2069,7 +2053,6 @@ mod tests {
             );
         }
         assert!(dir.join(".claude/hooks/nexus-session-guard.mjs").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2086,7 +2069,6 @@ mod tests {
             assert!(!read(&dir, ".claude/settings.json").contains("nexus-session-guard.mjs"));
         }
         assert!(!dir.join(".claude/hooks/nexus-session-guard.mjs").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2103,7 +2085,6 @@ mod tests {
         let settings = position(".claude/settings.json").expect("settings planned");
         let script = position(".claude/hooks/nexus-session-guard.mjs").expect("script planned");
         assert!(settings < script, "{:?}", p.actions);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -2127,7 +2108,6 @@ mod tests {
         run(&dir, Projection::Claude, &ctx(false));
         let kept = ccx::load_lock(&dir, ".nexus").unwrap();
         assert_eq!(kept.settings_legacy, legacy);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2147,7 +2127,6 @@ mod tests {
         assert!(!dir.join("opencode.json").exists());
         let second = plan(&dir, Projection::OpenCode, &ctx(false));
         assert!(second.actions.is_empty() && !second.has_leftovers());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2163,7 +2142,6 @@ mod tests {
             vec![("opencode.json".into(), KeepReason::Tracked)]
         );
         assert!(dir.join("opencode.json").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2179,7 +2157,6 @@ mod tests {
         assert!(dir.join("opencode.json").exists());
         let report = run(&dir, Projection::OpenCode, &ctx(true));
         assert_eq!(removed(&report), vec!["opencode.json"]);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2191,7 +2168,6 @@ mod tests {
         let report = run(&dir, Projection::OpenCode, &c);
         assert!(report.is_empty());
         assert!(dir.join(".opencode/commands/a.md").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2207,7 +2183,6 @@ mod tests {
             super::super::pull::sync_generated_files(&dir, ".nexus", &files, false).unwrap();
         assert_eq!((written, skipped.len()), (1, 0));
         assert_eq!(read(&dir, ".opencode/commands/a.md"), CMD_A);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     // ── Claude Code projection (project switched to opencode) ─────────────
@@ -2462,7 +2437,6 @@ mod tests {
         let report = apply(&dir, &again, &claude_ctx(false)).unwrap();
         assert!(report.removed.is_empty() && report.rewritten.is_empty());
         assert_eq!(report.kept.len(), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2506,7 +2480,6 @@ mod tests {
         assert!(dir.join(".claude/skills/mine/SKILL.md").exists());
         assert!(dir.join(".claude/agents/own.md").exists());
         assert!(!dir.join(".nexus/claude").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2520,7 +2493,6 @@ mod tests {
         }
         let again = plan(&dir, Projection::Claude, &claude_ctx(false));
         assert!(again.actions.is_empty() && !again.has_leftovers());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2559,7 +2531,6 @@ mod tests {
         assert_eq!(lock.files.len(), 3);
         assert_eq!(lock.hooks.len(), 1);
         assert!(lock.settings.is_some() && lock.claude_md_block_sha256.is_some());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2571,7 +2542,6 @@ mod tests {
         let p = plan(&dir, Projection::Claude, &claude_ctx(true));
         assert!(p.actions.is_empty());
         assert!(!p.has_leftovers());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2588,7 +2558,6 @@ mod tests {
         let report = run(&dir, Projection::Claude, &claude_ctx(true));
         assert_eq!(removed(&report), vec![".claude/agents/docs.md"]);
         assert!(dir.join(".claude/agents/mine.md").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2604,7 +2573,6 @@ mod tests {
         let report = run(&dir, Projection::Claude, &c);
         assert!(report.is_empty());
         assert!(dir.join(".claude/skills/nx-a/SKILL.md").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2637,7 +2605,6 @@ mod tests {
         );
         // Idempotent: only the operator's part is left, nothing to do.
         assert!(!plan(&dir, Projection::OpenCode, &c).has_leftovers());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -2651,7 +2618,7 @@ mod tests {
             "---\nsource: nexus-platform\n---\nx\n",
         );
         fs::create_dir_all(dir.join(".claude")).unwrap();
-        std::os::unix::fs::symlink(&shared, dir.join(".claude/skills")).unwrap();
+        std::os::unix::fs::symlink(&*shared, dir.join(".claude/skills")).unwrap();
         put(
             &dir,
             ".nexus/generated/pull-manifest.json",
@@ -2664,8 +2631,6 @@ mod tests {
         let report = run(&dir, Projection::Claude, &claude_ctx(false));
         assert!(report.removed.is_empty(), "{report:?}");
         assert!(shared.join("nx-a/SKILL.md").exists());
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::remove_dir_all(&shared);
     }
 
     // ── mixed files ──────────────────────────────────────────────────────
@@ -2929,7 +2894,6 @@ mod tests {
         ));
         apply(&dir, &p, &c).unwrap();
         assert!(dir.join(".opencode/node_modules/pkg/file").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2947,7 +2911,6 @@ mod tests {
         assert!(!is_generated_opencode_gitignore("node_modules\n*.env\n"));
         let report = run(&dir, Projection::OpenCode, &ctx(true));
         assert!(removed(&report).iter().any(|p| p.starts_with(".opencode")));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// With a kept path the directory stays, but --force still removes the
@@ -2961,7 +2924,6 @@ mod tests {
         let report = run(&dir, Projection::OpenCode, &c);
         assert!(removed(&report).contains(&".opencode/commands/b.md".to_string()));
         assert!(dir.join(".opencode/commands/a.md").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2973,7 +2935,6 @@ mod tests {
         assert!(p.actions.is_empty(), "{:?}", p.actions);
         apply(&dir, &p, &ctx(false)).unwrap();
         assert_eq!(read(&dir, "opencode.json"), mine);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3003,7 +2964,6 @@ mod tests {
         )));
         let report = run(&dir, Projection::Claude, &claude_ctx(true));
         assert!(removed(&report).contains(&".nexus/generated/agent-routing.json".to_string()));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3069,7 +3029,6 @@ mod tests {
             json(&dir, ".claude/settings.json"),
             serde_json::json!({ "enabledPlugins": { "mine@m": true } })
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3130,7 +3089,6 @@ mod tests {
         let report = apply(&dir, &p, &ctx(false)).unwrap();
         assert!(report.removed.is_empty());
         assert!(super::super::pull::load_pull_manifest(&dir, ".nexus").is_empty());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -3158,7 +3116,6 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3167,7 +3124,6 @@ mod tests {
         put(&dir, ".opencode/node_modules/x/index.js", "x");
         run(&dir, Projection::OpenCode, &ctx(false));
         assert!(!dir.join(".opencode").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

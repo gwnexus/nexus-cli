@@ -705,13 +705,22 @@ fn inbound_value(path: &Path) -> Inbound {
 /// Settings files that can set `crossSessionInbound` for a session in
 /// `root`: managed, user, project, local.
 pub(crate) fn inbound_sources(root: &Path, home: &Path) -> Vec<PathBuf> {
-    let managed = if cfg!(target_os = "macos") {
-        PathBuf::from("/Library/Application Support/ClaudeCode/managed-settings.json")
+    inbound_sources_with(managed_settings(), root, home)
+}
+
+/// The settings file an administrator sets for the whole machine.
+pub(crate) fn managed_settings() -> &'static Path {
+    Path::new(if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode/managed-settings.json"
     } else {
-        PathBuf::from("/etc/claude-code/managed-settings.json")
-    };
+        "/etc/claude-code/managed-settings.json"
+    })
+}
+
+/// [`inbound_sources`] with an explicit machine-wide file.
+pub(crate) fn inbound_sources_with(managed: &Path, root: &Path, home: &Path) -> Vec<PathBuf> {
     vec![
-        managed,
+        managed.to_path_buf(),
         home.join(".claude").join("settings.json"),
         root.join(".claude").join("settings.json"),
         root.join(".claude").join("settings.local.json"),

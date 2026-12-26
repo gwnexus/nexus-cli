@@ -182,7 +182,10 @@ async fn headroom_intercept_retrieve(
         ));
     }
 
-    let project_id = current_project_id(workspace)?;
+    let ws = workspace.to_path_buf();
+    let project_id = tokio::task::spawn_blocking(move || current_project_id(&ws))
+        .await
+        .map_err(|e| e.to_string())??;
     if !nexus_core::config::is_path_component_id(&project_id) {
         return Err(format!("invalid linked project id '{project_id}'"));
     }

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use nexus_core::api::{CodeSignals, NexusClient};
+use nexus_core::api::CodeSignals;
 use nexus_core::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -68,7 +68,7 @@ fn sample() -> CodeSignals {
 #[tokio::test]
 async fn test_report_code_signals_posts_the_payload() {
     let (url, req) = stub("200 OK", r#"{"stored": true, "suggestions": 2}"#).await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let resp = client.report_code_signals("p1", &sample()).await.unwrap();
     assert!(resp.stored);
     assert_eq!(resp.suggestions, 2);
@@ -94,7 +94,7 @@ async fn test_report_code_signals_posts_the_payload() {
 #[tokio::test]
 async fn test_report_code_signals_tolerates_a_bare_answer() {
     let (url, _req) = stub("200 OK", "{}").await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let resp = client.report_code_signals("p1", &sample()).await.unwrap();
     assert_eq!(resp.suggestions, 0);
 }
@@ -102,7 +102,7 @@ async fn test_report_code_signals_tolerates_a_bare_answer() {
 #[tokio::test]
 async fn test_report_code_signals_on_an_older_hub_is_not_found() {
     let (url, _req) = stub("404 Not Found", r#"{"error": "not found"}"#).await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let err = client
         .report_code_signals("p1", &sample())
         .await

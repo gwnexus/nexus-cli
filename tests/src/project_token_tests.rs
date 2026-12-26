@@ -102,13 +102,13 @@ async fn empty_body_stub(status: &'static str) -> String {
 #[tokio::test]
 async fn test_revoke_accepts_an_empty_success_body() {
     let url = empty_body_stub("204 No Content").await;
-    let client = nexus_core::api::NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     client.revoke_inference_token("p1", "tok-1").await.unwrap();
 }
 
 #[tokio::test]
 async fn test_list_rejects_an_empty_success_body() {
     let url = empty_body_stub("200 OK").await;
-    let client = nexus_core::api::NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     assert!(client.list_inference_tokens("p1").await.is_err());
 }

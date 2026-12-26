@@ -199,15 +199,14 @@ fn test_identity_response_minimal() {
         "displayName": null,
         "isPlatformAdmin": false,
         "isPlatformOwner": false,
-        "tenantId": null,
-        "memberships": [],
-        "agentAssignments": []
+        "tenantId": null
     }"#;
 
     let identity: IdentityResponse = serde_json::from_str(json).unwrap();
     assert!(!identity.is_platform_admin);
     assert!(identity.display_name.is_none());
     assert!(identity.memberships.is_empty());
+    assert!(identity.agent_assignments.is_empty());
 }
 
 #[test]

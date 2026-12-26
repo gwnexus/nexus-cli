@@ -1,6 +1,6 @@
 //! Export responses: the 8 MiB cap and the `executables` field.
 
-use nexus_core::api::{NexusClient, MAX_RESPONSE_BYTES};
+use nexus_core::api::MAX_RESPONSE_BYTES;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -69,7 +69,7 @@ fn oversized() -> String {
 async fn test_export_over_cap_is_refused() {
     for chunked in [false, true] {
         let url = stub("200 OK", oversized(), chunked).await;
-        let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+        let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
         let err = client.export_skills("p").await.unwrap_err().to_string();
         assert!(err.contains("exceeds 8 MiB"), "chunked={chunked}: {err}");
     }
@@ -83,7 +83,7 @@ async fn test_server_413_is_reported() {
         false,
     )
     .await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let err = client
         .export_agent_files("p")
         .await
@@ -97,7 +97,7 @@ async fn test_export_executables_are_parsed() {
     let body = r#"{"action":"sk_export","project":{"id":"p","slug":"p","name":"P"},"skills":[],"count":0,
         "executables":[{"kind":"skill_script","id":"nx-a/run.sh","target_path":".claude/skills/nx-a/run.sh","command":null,"sha256":"ab"}]}"#;
     let url = stub("200 OK", body.into(), true).await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let export = client.export_skills("p").await.unwrap();
     assert_eq!(export.executables.len(), 1);
     assert_eq!(export.executables[0].kind, "skill_script");
@@ -110,12 +110,12 @@ async fn test_other_bodies_over_cap_are_refused() {
     let big_error = format!(r#"{{"error":"{}"}}"#, "x".repeat(MAX_RESPONSE_BYTES));
     for chunked in [false, true] {
         let url = stub("500 Internal Server Error", big_error.clone(), chunked).await;
-        let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+        let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
         let err = client.export_skills("p").await.unwrap_err().to_string();
         assert!(err.contains("HTTP 500") && err.len() < 200, "{}", err.len());
 
         let url = stub("200 OK", oversized(), chunked).await;
-        let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+        let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
         let err = client
             .patch_project_settings("p", &serde_json::Map::new(), true, None)
             .await
@@ -124,7 +124,7 @@ async fn test_other_bodies_over_cap_are_refused() {
         assert!(err.contains("exceeds 8 MiB"), "{err}");
 
         let url = stub("200 OK", oversized(), chunked).await;
-        let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+        let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
         let err = client
             .download_actor_avatar(&format!("{url}/a.png"))
             .await

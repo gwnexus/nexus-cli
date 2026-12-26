@@ -322,12 +322,14 @@ async fn notify_sessions(workspace: &Path, message: &str) -> (usize, usize, usiz
         return (0, 0, 0);
     };
     let sessions_dir = dir.join("state").join("dispatch").join("sessions");
-    notify_sessions_in(&sessions_dir, &dirs_home(), workspace, message).await
+    let managed = dispatch_listen::managed_settings();
+    notify_sessions_in(&sessions_dir, managed, &dirs_home(), workspace, message).await
 }
 
-/// [`notify_sessions`] against an explicit sessions directory and home.
+/// [`notify_sessions`] against explicit sessions, machine settings and home.
 pub(crate) async fn notify_sessions_in(
     sessions_dir: &Path,
+    managed: &Path,
     home: &Path,
     workspace: &Path,
     message: &str,
@@ -340,8 +342,8 @@ pub(crate) async fn notify_sessions_in(
         if super::dispatch_runner::repo_path_hash(&session_root) != hash {
             continue;
         }
-        let policy =
-            dispatch_listen::inbound_policy(&dispatch_listen::inbound_sources(&session_root, home));
+        let sources = dispatch_listen::inbound_sources_with(managed, &session_root, home);
+        let policy = dispatch_listen::inbound_policy(&sources);
         if matches!(policy, Inbound::Hold | Inbound::Refuse) {
             skipped += 1;
             continue;
@@ -741,8 +743,9 @@ mod tests {
         session("s-gone", &repo, "gone.sock");
 
         let home = base.join("home");
+        let managed = base.join("managed.json");
         let (reached, skipped, failed) =
-            notify_sessions_in(&sessions, &home, &repo, "Nexus: hi").await;
+            notify_sessions_in(&sessions, &managed, &home, &repo, "Nexus: hi").await;
         assert_eq!((reached, skipped, failed), (1, 0, 0));
         assert_eq!(
             got.await.unwrap(),
@@ -751,7 +754,7 @@ mod tests {
         drop(other_sock);
 
         // Its socket is gone: a failure, not a policy.
-        let result = notify_sessions_in(&sessions, &home, &repo, "Nexus: hi").await;
+        let result = notify_sessions_in(&sessions, &managed, &home, &repo, "Nexus: hi").await;
         assert_eq!(result, (0, 0, 1));
 
         // The session holds inbound messages: nothing is pushed.
@@ -764,8 +767,14 @@ mod tests {
         let _again = tokio::net::UnixListener::bind(base.join("c.sock")).unwrap();
         session("s-repo", &repo, "c.sock");
         let (reached, skipped, failed) =
-            notify_sessions_in(&sessions, &home, &repo, "Nexus: hi").await;
+            notify_sessions_in(&sessions, &managed, &home, &repo, "Nexus: hi").await;
         assert_eq!((reached, skipped, failed), (0, 1, 0));
+
+        // So does the machine-wide file on its own.
+        std::fs::remove_file(repo.join(".claude/settings.local.json")).unwrap();
+        std::fs::write(&managed, r#"{"crossSessionInbound":"refuse"}"#).unwrap();
+        let result = notify_sessions_in(&sessions, &managed, &home, &repo, "Nexus: hi").await;
+        assert_eq!(result, (0, 1, 0));
         let _ = std::fs::remove_dir_all(&base);
     }
 }
