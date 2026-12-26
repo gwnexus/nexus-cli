@@ -88,9 +88,11 @@ const LEGACY_RUNNER_FILE: &str = "dispatch-runner.json";
 const RUNNERS_DIR: &str = "dispatch-runners";
 
 /// A file and directory name for a hub: its origin without `https://`
-/// (`http_` kept for plain HTTP), the port joined with `_`.
+/// (`http_` kept for plain HTTP), the port joined with `_`. A `_` of the
+/// host name is doubled, so no two origins share a name.
 pub(crate) fn hub_slug(api_url: &str) -> String {
     let origin = config::trust::url_origin(api_url).unwrap_or_else(|| api_url.trim().to_string());
+    let origin = origin.replace('_', "__");
     let rest = origin
         .strip_prefix("https://")
         .map(str::to_string)
@@ -136,9 +138,17 @@ fn hub_paths_in(config_dir: &Path, api_url: &str) -> HubPaths {
 /// The paths of the hub `api_url` names, after moving an earlier single
 /// runner into place.
 pub(crate) fn hub_paths(api_url: &str) -> anyhow::Result<HubPaths> {
-    let dir = config::Config::dir()?;
-    let _ = migrate_legacy(&dir);
-    let paths = hub_paths_in(&dir, api_url);
+    let _ = migrate_legacy(&config::Config::dir()?);
+    find_hub_paths(api_url)
+}
+
+/// [`hub_paths`] for views that only read: nothing is moved.
+pub(crate) fn find_hub_paths(api_url: &str) -> anyhow::Result<HubPaths> {
+    find_hub_paths_in(&config::Config::dir()?, api_url)
+}
+
+fn find_hub_paths_in(dir: &Path, api_url: &str) -> anyhow::Result<HubPaths> {
+    let paths = hub_paths_in(dir, api_url);
     // The move failed: keep reading the earlier file for its own hub.
     if !paths.runner_file.exists() {
         let legacy = dir.join(LEGACY_RUNNER_FILE);
@@ -210,9 +220,9 @@ fn all_runners_in(dir: &Path) -> anyhow::Result<Vec<(HubPaths, RunnerFile)>> {
         }
     }
     // The move failed: the earlier file still counts for its hub.
-    if out.is_empty() {
-        let legacy = dir.join(LEGACY_RUNNER_FILE);
-        if let Ok(Some(f)) = load_runner_file(&legacy) {
+    let legacy = dir.join(LEGACY_RUNNER_FILE);
+    if let Ok(Some(f)) = load_runner_file(&legacy) {
+        if !out.iter().any(|(_, r)| same_hub(&r.api_url, &f.api_url)) {
             let paths = hub_paths_in(dir, &f.api_url);
             out.push((
                 HubPaths {
@@ -895,6 +905,10 @@ mod tests {
             "staging-release-0-20-0--nexus.example.app"
         );
         assert_eq!(hub_slug("http://localhost:3000"), "http_localhost_3000");
+        assert_ne!(
+            hub_slug("http://localhost:3000"),
+            hub_slug("https://http_localhost_3000")
+        );
         assert!(same_hub(PROD, "https://nexus.example/"));
         assert!(!same_hub(PROD, STAGING));
         let dir = Path::new("/c");
@@ -951,6 +965,26 @@ mod tests {
             .map(|f| f.runner_id)
             .collect();
         assert_eq!(ids.len(), 2);
+    }
+
+    #[test]
+    fn test_unmoved_runner_is_listed_and_found_without_a_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = dir.path();
+        write_private(&hub_paths_in(c, PROD).runner_file, &runner(PROD, "r-prod")).unwrap();
+        let legacy = c.join(LEGACY_RUNNER_FILE);
+        write_private(&legacy, &runner(STAGING, "r-staging")).unwrap();
+        // A view only reads.
+        assert_eq!(find_hub_paths_in(c, STAGING).unwrap().runner_file, legacy);
+        assert!(legacy.exists());
+        // The move fails: its destination is taken by a directory.
+        fs::create_dir_all(&hub_paths_in(c, STAGING).runner_file).unwrap();
+        let ids: Vec<String> = all_runners_in(c)
+            .unwrap()
+            .into_iter()
+            .map(|(_, f)| f.runner_id)
+            .collect();
+        assert_eq!(ids, ["r-prod", "r-staging"]);
     }
 
     #[test]

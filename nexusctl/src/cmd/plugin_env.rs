@@ -154,7 +154,7 @@ pub(crate) fn evaluate(
     let sentry = resp.dev_tools.as_ref().and_then(|d| d.sentry.as_ref());
     let mut out = Vec::new();
     for c in checks {
-        let what = format!("{} ({})", c.env_var, c.plugin);
+        let what = format!("{} ({})", clean(&c.env_var, 80), clean(&c.plugin, 80));
         match set(&c.env_var) {
             Local::Set => {
                 out.push(CheckResult::Pass(format!("{what} set")));
@@ -170,7 +170,12 @@ pub(crate) fn evaluate(
         }
         let scopes = sentry
             .filter(|s| s.token_env == c.env_var && !s.required_scopes.is_empty())
-            .map(|s| format!("; token scopes: {}", s.required_scopes.join(", ")))
+            .map(|s| {
+                format!(
+                    "; token scopes: {}",
+                    clean(&s.required_scopes.join(", "), 160)
+                )
+            })
             .unwrap_or_default();
         let allow = if env_filter::allowed_by_default(&c.env_var) {
             ""
@@ -185,7 +190,7 @@ pub(crate) fn evaluate(
         });
     }
     for c in resp.config_checks.iter().flatten() {
-        let what = format!("{} ({})", c.setting, c.plugin);
+        let what = format!("{} ({})", clean(&c.setting, 80), clean(&c.plugin, 80));
         match c.status.as_str() {
             "ok" => out.push(CheckResult::Pass(format!("{what} configured"))),
             "invalid" => out.push(CheckResult::Fail(format!(
@@ -259,7 +264,12 @@ pub(crate) fn sentry_org_url(host: &str, org: &str) -> Option<reqwest::Url> {
         Some(p) => format!("{}:{p}", url.host_str()?),
         None => url.host_str()?.to_string(),
     };
-    (authority.eq_ignore_ascii_case(host)).then_some(url)
+    // The parser drops the port HTTPS uses anyway.
+    let given = match url.port() {
+        None => host.strip_suffix(":443").unwrap_or(host),
+        Some(_) => host,
+    };
+    authority.eq_ignore_ascii_case(given).then_some(url)
 }
 
 /// Map the Sentry API's answer to a check line.
@@ -585,6 +595,8 @@ mod tests {
             "https://de.sentry.io/api/0/organizations/acme/"
         );
         assert!(sentry_org_url("sentry.acme.com:8443", "acme").is_some());
+        assert!(sentry_org_url("sentry.acme.com:443", "acme").is_some());
+        assert!(sentry_org_url("sentry.acme.com:443:443", "acme").is_none());
         for (host, org) in [
             ("evil.example/x", "acme"),
             ("evil.example\\.sentry.io", "acme"),

@@ -120,11 +120,17 @@ fn is_newer(current: &str, latest: &str) -> bool {
     l > c
 }
 
+/// Run file access off the async threads; `None` when it takes too long.
+async fn bounded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let task = tokio::task::spawn_blocking(work);
+    tokio::time::timeout(REQUEST_TIMEOUT, task).await.ok()?.ok()
+}
+
 /// Check for a newer CLI version.
 ///
 /// - Returns `None` if updates are disabled, the check fails, or the cache is
 ///   fresh and no update is available.
-/// - Never blocks longer than [`REQUEST_TIMEOUT`].
+/// - Waits at most [`REQUEST_TIMEOUT`] each for the cache and the request.
 pub async fn check_for_update(config: &crate::config::Config) -> Option<UpdateInfo> {
     if !config.check_updates {
         return None;
@@ -133,7 +139,7 @@ pub async fn check_for_update(config: &crate::config::Config) -> Option<UpdateIn
     let current = env!("CARGO_PKG_VERSION").to_string();
 
     // Try cache first
-    if let Some(cache) = load_cache() {
+    if let Some(cache) = bounded(load_cache).await? {
         let age = now_secs().saturating_sub(cache.checked_at);
         if age < CACHE_TTL_SECS {
             // Cache is fresh: return result from cache
@@ -152,10 +158,11 @@ pub async fn check_for_update(config: &crate::config::Config) -> Option<UpdateIn
     let latest = fetch_latest().await?;
 
     // Persist the result
-    save_cache(&Cache {
+    let cache = Cache {
         latest_version: latest.clone(),
         checked_at: now_secs(),
-    });
+    };
+    let _ = bounded(move || save_cache(&cache)).await;
 
     if is_newer(&current, &latest) {
         Some(UpdateInfo {

@@ -601,42 +601,53 @@ pub fn show(file: Option<&str>, json: bool, all: bool) -> anyhow::Result<()> {
 pub struct Follower {
     offset: u64,
     identity: Option<(u64, u64)>,
-    partial: String,
+    /// Bytes after the last line end; a character may still be incomplete.
+    partial: Vec<u8>,
+    /// The last bytes read, to notice a file that was written anew.
+    seen: Vec<u8>,
 }
+
+/// How many of the last bytes are compared.
+const SEEN: usize = 256;
 
 impl Follower {
     /// New complete lines since the last call. `None` when the file does not
-    /// exist. Rotation (a new file) and truncation restart at offset 0; the
-    /// folded state is kept, since the old content was already read.
+    /// exist. Rotation (a new file), truncation and new content in the same
+    /// file restart at offset 0; the folded state is kept, since the old
+    /// content was already read.
     pub fn poll(&mut self, path: &Path) -> Option<String> {
         let mut file = std::fs::File::open(path).ok()?;
         let meta = file.metadata().ok()?;
         let identity = file_identity(&meta);
-        if self.identity.is_some() && self.identity != identity {
-            self.offset = 0;
-            self.partial.clear();
+        let replaced = (self.identity.is_some() && self.identity != identity)
+            || meta.len() < self.offset
+            || !self.still_there(&mut file);
+        if replaced {
+            *self = Self::default();
         }
         self.identity = identity;
-        if meta.len() < self.offset {
-            self.offset = 0;
-            self.partial.clear();
-        }
-        if meta.len() == self.offset {
-            return Some(String::new());
-        }
         file.seek(SeekFrom::Start(self.offset)).ok()?;
         let mut buf = Vec::new();
         file.read_to_end(&mut buf).ok()?;
         self.offset += buf.len() as u64;
-        self.partial.push_str(&String::from_utf8_lossy(&buf));
-        match self.partial.rfind('\n') {
+        self.seen.extend_from_slice(&buf);
+        self.seen.drain(..self.seen.len().saturating_sub(SEEN));
+        self.partial.append(&mut buf);
+        match self.partial.iter().rposition(|b| *b == b'\n') {
             Some(end) => {
-                let complete = self.partial[..=end].to_string();
-                self.partial.drain(..=end);
-                Some(complete)
+                let complete: Vec<u8> = self.partial.drain(..=end).collect();
+                Some(String::from_utf8_lossy(&complete).into_owned())
             }
             None => Some(String::new()),
         }
+    }
+
+    /// Whether the bytes read last are still in front of the offset.
+    fn still_there(&self, file: &mut std::fs::File) -> bool {
+        let mut now = vec![0; self.seen.len()];
+        file.seek(SeekFrom::Start(self.offset - self.seen.len() as u64))
+            .and_then(|_| file.read_exact(&mut now))
+            .is_ok_and(|()| now == self.seen)
     }
 }
 
@@ -893,6 +904,23 @@ mod tests {
         assert_eq!(follower.poll(&path).unwrap(), "");
         std::fs::write(&path, "{\"d\":4}\n").unwrap();
         assert_eq!(follower.poll(&path).unwrap(), "{\"d\":4}\n");
+
+        // Written anew between two polls, once as long and once longer.
+        std::fs::write(&path, "{\"e\":5}\n").unwrap();
+        assert_eq!(follower.poll(&path).unwrap(), "{\"e\":5}\n");
+        std::fs::write(&path, "{\"f\":6}\n{\"g\":7}\n").unwrap();
+        assert_eq!(follower.poll(&path).unwrap(), "{\"f\":6}\n{\"g\":7}\n");
+
+        // A character cut in two between polls.
+        let text = "{\"h\":\"\u{e9}\"}\n".as_bytes();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(&text[..7]).unwrap();
+        assert_eq!(follower.poll(&path).unwrap(), "");
+        f.write_all(&text[7..]).unwrap();
+        assert_eq!(follower.poll(&path).unwrap().as_bytes(), text);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

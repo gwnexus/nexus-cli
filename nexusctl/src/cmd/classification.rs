@@ -395,7 +395,10 @@ fn decide(
     if dry_run {
         return Decision::DryRun;
     }
-    if customer_dominates(plan) && !force {
+    // Dropping the override restores the customer floor: a change, even when
+    // the effective level stays the same.
+    let drops_override = plan.before.project_override && !plan.after.project_override;
+    if customer_dominates(plan) && !force && !drops_override {
         return Decision::NoOp(
             "Not changed: it would have no effect (pass --force to make the project level override the customer level)."
                 .into(),
@@ -771,6 +774,8 @@ mod tests {
         p.impact.override_changed = Some(true);
         let lines = plan_lines(&p, None, &[]).join("\n");
         assert!(lines.contains("on -> off (the customer level is the floor again)"));
+        assert_eq!(decide(&p, None, false, false), Decision::Confirm);
+        p.warnings = vec!["customer_dominates".into()];
         assert_eq!(decide(&p, None, false, false), Decision::Confirm);
     }
 

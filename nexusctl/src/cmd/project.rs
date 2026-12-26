@@ -406,29 +406,34 @@ pub async fn status(api_url: &str, project_id: Option<&str>) -> anyhow::Result<(
 
     // Show which token is active locally.
     let store = ProjectTokenStore::load()?;
+    let from_env = std::env::var(PROJECT_TOKEN_ENV).is_ok_and(|v| !v.is_empty());
+    if from_env {
+        println!(
+            "   Local: {} (from {} env var)",
+            style("active").bold().green(),
+            style(PROJECT_TOKEN_ENV).dim()
+        );
+    }
     match store.get(&project_id) {
         Some(entry) => {
+            // The variable wins over the stored token.
+            let state = if from_env {
+                style("stored, not used").yellow()
+            } else {
+                style("active").bold().green()
+            };
             println!(
                 "   Local: {} runtime={} prefix={}",
-                style("active").bold().green(),
+                state,
                 style(&entry.runtime_id).bold(),
                 style(display_prefix(entry.token_prefix.as_deref())).dim()
             );
         }
-        None => {
-            if std::env::var(PROJECT_TOKEN_ENV).is_ok_and(|v| !v.is_empty()) {
-                println!(
-                    "   Local: {} (from {} env var)",
-                    style("active").bold().green(),
-                    style(PROJECT_TOKEN_ENV).dim()
-                );
-            } else {
-                println!(
-                    "   Local: {} No token stored. Run 'nexus project link'.",
-                    style("--").bold().yellow()
-                );
-            }
-        }
+        None if !from_env => println!(
+            "   Local: {} No token stored. Run 'nexus project link'.",
+            style("--").bold().yellow()
+        ),
+        None => {}
     }
     println!();
 

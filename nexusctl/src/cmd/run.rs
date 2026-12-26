@@ -4291,6 +4291,9 @@ mod tests {
 
     #[test]
     fn test_git_helpers_ignore_forced_pager() {
+        // Without a terminal git starts no pager by itself, so the flag is
+        // checked directly too.
+        assert_eq!(git_command().get_args().next().unwrap(), "--no-pager");
         let (dir, head) = tmp_git_repo("forced-pager");
         for (key, value) in [
             ("pager.diff", "true"),

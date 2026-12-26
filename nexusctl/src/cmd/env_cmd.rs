@@ -255,7 +255,8 @@ pub async fn set(
                         );
                     }
                 }
-                if !assume_yes && !confirm("Apply your change on top of it?")? {
+                // A preview changes nothing: shown for the new state.
+                if !dry_run && !assume_yes && !confirm("Apply your change on top of it?")? {
                     anyhow::bail!("not applied");
                 }
                 current = fresh;
