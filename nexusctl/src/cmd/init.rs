@@ -402,13 +402,9 @@ pub async fn run(
             )?;
 
             // Write .nexus/env from af_export.plugin_env (platform-managed, full overwrite)
-            {
-                let plugin_env = af_export_result
-                    .as_ref()
-                    .ok()
-                    .map(|r| r.plugin_env.clone())
-                    .unwrap_or_default();
-                write_plugin_env_file(&target, &plugin_env, project_name, &agentic_root)?;
+            // A failed export says nothing about them: the files stay.
+            if let Ok(export) = &af_export_result {
+                write_plugin_env_file(&target, &export.plugin_env, project_name, &agentic_root)?;
             }
 
             // Apply extra MCP servers and plugins from .nexus/config.toml
@@ -1951,10 +1947,10 @@ async fn install_plugins(
                     }
                     let client = reqwest::Client::new();
                     match client.get(url).send().await {
-                        Ok(resp) if resp.status().is_success() => {
+                        Ok(mut resp) if resp.status().is_success() => {
                             // A failed or empty download keeps the installed
                             // plugin; only a complete body replaces it.
-                            let body = match resp.text().await {
+                            let body = match nexus_core::api::read_bounded_text(&mut resp).await {
                                 Ok(body) if !body.trim().is_empty() => body,
                                 Ok(_) => {
                                     println!(

@@ -159,17 +159,18 @@ pub(crate) fn collect(paths: &[String], scanned_at: String) -> CodeSignals {
 }
 
 /// Tracked files below `workspace`, relative to it. Outside a git repository
-/// (or without git) the list is empty.
+/// (or without git) the list is empty; a git that does not answer is stopped.
 pub(crate) fn tracked_files(workspace: &Path) -> Vec<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(workspace)
-        .args(["ls-files", "-z"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
+    let out = super::bounded::output(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(workspace)
+            .args(["ls-files", "-z"]),
+        Duration::from_secs(10),
+    );
     match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+        Ok(o) if o.status.success() => o
+            .stdout
             .split('\0')
             .filter(|p| !p.is_empty())
             .map(str::to_string)

@@ -335,7 +335,7 @@ this process's environment (HELICONE_SESSION_ID or NEXUS_SESSION_ID)."
         .timeout(timeout)
         .build()
         .map_err(|e| format!("could not build an HTTP client: {}", e))?;
-    let resp = client
+    let mut resp = client
         .post(format!("{base_url}/v1/request/query-clickhouse"))
         .bearer_auth(api_key)
         .json(&cost_query(session_id))
@@ -345,13 +345,16 @@ this process's environment (HELICONE_SESSION_ID or NEXUS_SESSION_ID)."
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = nexus_core::api::read_bounded_text(&mut resp)
+            .await
+            .unwrap_or_default();
         return Err(format!("Helicone API returned {}: {}", status, text));
     }
 
-    let parsed: Value = resp
-        .json()
+    let body = nexus_core::api::read_bounded_body(&mut resp)
         .await
+        .map_err(|e| format!("could not read the Helicone response: {e}"))?;
+    let parsed: Value = serde_json::from_slice(&body)
         .map_err(|e| format!("could not parse Helicone response: {}", e))?;
 
     let data = parsed

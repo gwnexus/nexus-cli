@@ -1032,21 +1032,39 @@ pub fn install_hook(root: &Path, guard_rel: &str) -> anyhow::Result<HookAction> 
         super::shadow::try_ensure_git_excluded_in(root, &rels, "shadow guard hook")
             .map_err(|e| anyhow::anyhow!("cannot exclude the hook from git: {e}"))?;
     }
-    if move_aside {
-        fs::rename(&hook, &chained_path)?;
-        chained = true;
-    }
+    // The new hook is complete before the old one is touched, so a failure
+    // leaves a working hook in place.
     fs::create_dir_all(&dir)?;
-    fs::write(&hook, &script)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    let new_hook = dir.join("commit-msg.nexus-new");
+    let placed = write_executable(&new_hook, &script).and_then(|()| {
+        if move_aside {
+            fs::rename(&hook, &chained_path)?;
+        }
+        fs::rename(&new_hook, &hook).inspect_err(|_| {
+            if move_aside {
+                let _ = fs::rename(&chained_path, &hook);
+            }
+        })
+    });
+    if let Err(e) = placed {
+        let _ = fs::remove_file(&new_hook);
+        return Err(e.into());
     }
+    chained |= move_aside;
     Ok(HookAction::Installed {
         path: hook,
         chained,
     })
+}
+
+fn write_executable(path: &Path, content: &str) -> std::io::Result<()> {
+    fs::write(path, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
 }
 
 /// `path` relative to the work tree `root`, when it lies inside it and
@@ -1106,11 +1124,14 @@ pub fn remove_hook(root: &Path) -> anyhow::Result<HookAction> {
     if !ours {
         return Ok(HookAction::None);
     }
-    fs::remove_file(&hook)?;
     let chained = dir.join(CHAINED_HOOK);
     let restored = chained.exists();
     if restored {
+        // Replaces the Nexus hook in one step: on a failure it is still
+        // there and a later removal tries again.
         fs::rename(&chained, &hook)?;
+    } else {
+        fs::remove_file(&hook)?;
     }
     Ok(HookAction::Removed {
         path: hook,
@@ -1253,7 +1274,7 @@ pub fn sync(workspace: &Path, agentic_root: &str, guard: Option<&ShadowGuard>, a
                     Some(parent) => fs::create_dir_all(parent),
                     None => Ok(()),
                 }
-                .and_then(|()| fs::write(&cache, json));
+                .and_then(|()| nexus_core::fsutil::write_private_atomic(&cache, json.as_bytes()));
                 // Without the cache a hook pointed at it would pass every
                 // message: the hook and an older cache stay as they are.
                 if let Err(e) = written {
@@ -2068,6 +2089,21 @@ mod tests {
         let a = install_hook(&dir, "g.json").unwrap();
         assert!(matches!(&a, HookAction::Skipped { reason, .. } if reason.contains("tracked")));
         assert!(!dir.join(".githooks/commit-msg").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_failed_install_keeps_the_existing_hook() {
+        let dir = repo("hook-failed");
+        let hooks = dir.join(".git/hooks");
+        fs::create_dir_all(hooks.join("commit-msg.nexus-new")).unwrap();
+        fs::write(hooks.join("commit-msg"), "#!/bin/sh\necho mine\n").unwrap();
+        assert!(install_hook(&dir, "g.json").is_err());
+        assert_eq!(
+            fs::read_to_string(hooks.join("commit-msg")).unwrap(),
+            "#!/bin/sh\necho mine\n"
+        );
+        assert!(!hooks.join(CHAINED_HOOK).exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

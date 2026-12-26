@@ -1790,12 +1790,10 @@ pub async fn run_with_root_hook(
         }
 
         // Write .nexus/env from af_export.plugin_env (platform-managed, full overwrite)
-        let plugin_env = af_export_result
-            .as_ref()
-            .ok()
-            .map(|r| r.plugin_env.clone())
-            .unwrap_or_default();
-        write_plugin_env_file(&workspace, &plugin_env, &project_name, &agentic_root)?;
+        // A failed export says nothing about them: the files stay.
+        if let Ok(export) = &af_export_result {
+            write_plugin_env_file(&workspace, &export.plugin_env, &project_name, &agentic_root)?;
+        }
 
         // Install platform-selected plugins from af_export plugins list.
         // Downloads known Nexus plugins (nexus-compaction-plus, nexus-cost-control)
@@ -1840,10 +1838,12 @@ pub async fn run_with_root_hook(
                             }
                             let client = reqwest::Client::new();
                             match client.get(url).send().await {
-                                Ok(resp) if resp.status().is_success() => {
+                                Ok(mut resp) if resp.status().is_success() => {
                                     // A body that fails to arrive or is empty never
                                     // replaces the installed plugin.
-                                    let body = match resp.text().await {
+                                    let body = match nexus_core::api::read_bounded_text(&mut resp)
+                                        .await
+                                    {
                                         Ok(b) if !b.trim().is_empty() => b,
                                         Ok(_) => {
                                             println!(
@@ -2413,6 +2413,7 @@ pub async fn run_with_root_hook(
             &workspace,
             &agentic_root,
             af_export.claude_settings.as_ref(),
+            None,
         );
     }
 

@@ -447,7 +447,14 @@ pub async fn run(
                         secrets = Some(enc_env::Setting::parse(setting));
                         plugin_requirements = af_export.claude_plugin_requirements;
                         for (k, v) in af_export.plugin_env {
-                            plugin_env.insert(k, v);
+                            // Setting such a name would end the start.
+                            if valid_env_name(&k) {
+                                plugin_env.insert(k, v);
+                            } else {
+                                eprintln!(
+                                    "  \x1b[33mwarning:\x1b[0m skipping {k:?} from Nexus: not a variable name"
+                                );
+                            }
                         }
                     }
                     if let Ok(detail) = client.get_project(&project_id).await {
@@ -811,13 +818,12 @@ pub async fn run(
     // as the Claude account directory above) and check whether it already
     // has a login. No seeding is attempted here, so this is safe to run
     // even for `--dry-run`. Applies to all tools, not just Claude Code.
-    let gh_profile_dir: Option<std::path::PathBuf> = match &gh_effective {
-        Some(gh) => Some(git::ensure_gh_profile_dir(
-            &config::Config::dir()?,
-            &gh.profile,
-        )?),
-        None => None,
-    };
+    // The profile is optional: without its directory the shell's own login
+    // is used.
+    let config_dir = config::Config::dir()?;
+    let gh_profile_dir: Option<std::path::PathBuf> = gh_effective
+        .as_ref()
+        .and_then(|gh| git::ensure_gh_profile_dir(&config_dir, &gh.profile).ok());
     // A profile with a login that was rejected (another account, or not
     // verifiable) is not "empty": Phase B must not replace its warning by
     // seeding.
@@ -829,6 +835,9 @@ pub async fn run(
         }
         (Some(gh), Some(_)) => GhOutcome::Fallback {
             warning: gh_login_hint(gh, "no cached login yet"),
+        },
+        (Some(gh), None) => GhOutcome::Fallback {
+            warning: gh_login_hint(gh, "its directory could not be created"),
         },
         _ => GhOutcome::NotConfigured,
     };
@@ -939,7 +948,10 @@ pub async fn run(
     // `gh auth login --with-token` call. The seed token is never logged.
     if let (Some(gh), Some(dir)) = (&gh_effective, &gh_profile_dir) {
         if !gh_cached_login && matches!(gh_outcome, GhOutcome::Fallback { .. }) {
-            gh_outcome = seed_gh_profile(&workspace, gh, git_config.as_ref(), dir, assume_yes)?;
+            gh_outcome = seed_gh_profile(&workspace, gh, git_config.as_ref(), dir, assume_yes)
+                .unwrap_or_else(|e| GhOutcome::Fallback {
+                    warning: gh_login_hint(gh, &format!("could not be set up: {e}")),
+                });
         }
     }
     match &gh_outcome {
@@ -1152,7 +1164,12 @@ pub async fn run(
     // lock; failures are printed and never block the launch.
     if wants_claude(agent_owner.as_deref()) {
         let spec = super::claude_plugins::locked_spec(&workspace, &agentic_root);
-        super::claude_plugins::sync_workspace(&workspace, &agentic_root, spec.as_ref());
+        super::claude_plugins::sync_workspace(
+            &workspace,
+            &agentic_root,
+            spec.as_ref(),
+            Some(super::claude_plugins::LAUNCH_BUDGET),
+        );
     }
 
     // ── 8. Launch the tool ───────────────────────────────────────────────────
@@ -3583,7 +3600,20 @@ fn untracked_env_file(path: &Path) -> HashMap<String, String> {
     parse_env_file(path)
 }
 
+/// Letters, digits and `_`, not starting with a digit.
+fn valid_env_name(key: &str) -> bool {
+    key.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The variables of an env file. Only a regular file is read: a named pipe
+/// would wait for a writer.
 pub(crate) fn parse_env_file(path: &Path) -> HashMap<String, String> {
+    if !path.is_file() {
+        return HashMap::new();
+    }
     fs::read_to_string(path)
         .map(|text| parse_env_text(&text))
         .unwrap_or_default()
@@ -3605,12 +3635,7 @@ pub(crate) fn parse_env_text(content: &str) -> HashMap<String, String> {
                 .and_then(|v| v.strip_suffix('"'))
                 .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
                 .unwrap_or(value);
-            let valid_key = key
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            if valid_key {
+            if valid_env_name(&key) {
                 map.insert(key, value.to_string());
             }
         }

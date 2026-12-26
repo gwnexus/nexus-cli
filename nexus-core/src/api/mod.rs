@@ -5,5 +5,7 @@
 mod client;
 mod types;
 
-pub use client::{NexusClient, DISPATCH_LIST_LIMIT, MAX_RESPONSE_BYTES};
+pub use client::{
+    read_bounded_body, read_bounded_text, NexusClient, DISPATCH_LIST_LIMIT, MAX_RESPONSE_BYTES,
+};
 pub use types::*;

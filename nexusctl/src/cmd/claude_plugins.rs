@@ -98,8 +98,25 @@ pub trait ClaudeCli {
 /// The real `claude` binary, run in `workspace` with stdin closed (so a
 /// confirmation prompt fails instead of hanging) and a timeout.
 pub struct SystemClaude {
-    pub workspace: PathBuf,
+    workspace: PathBuf,
+    /// Time all commands together may still take; `None`: no limit beyond
+    /// the one of each command. Waiting for an answer of the user is not
+    /// counted.
+    left: Option<std::cell::Cell<Duration>>,
 }
+
+impl SystemClaude {
+    pub fn new(workspace: &Path, budget: Option<Duration>) -> Self {
+        Self {
+            workspace: workspace.to_path_buf(),
+            left: budget.map(std::cell::Cell::new),
+        }
+    }
+}
+
+/// What the plugin sync before a start may take in total; the rest follows
+/// with the next start, `nexus pull` or `nexus reload`.
+pub const LAUNCH_BUDGET: Duration = Duration::from_secs(120);
 
 impl ClaudeCli for SystemClaude {
     fn version(&self) -> Option<String> {
@@ -123,7 +140,19 @@ impl ClaudeCli for SystemClaude {
     fn run(&self, args: &[&str]) -> Result<CliOutput, String> {
         let mut command = Command::new("claude");
         command.args(args).current_dir(&self.workspace);
-        match super::bounded::output(&mut command, COMMAND_TIMEOUT) {
+        let limit = match &self.left {
+            Some(left) if left.get().is_zero() => {
+                return Err("skipped, the time for the plugin check is used up".into())
+            }
+            Some(left) => left.get().min(COMMAND_TIMEOUT),
+            None => COMMAND_TIMEOUT,
+        };
+        let started = std::time::Instant::now();
+        let result = super::bounded::output(&mut command, limit);
+        if let Some(left) = &self.left {
+            left.set(left.get().saturating_sub(started.elapsed()));
+        }
+        match result {
             Ok(out) => Ok(CliOutput {
                 success: out.status.success(),
                 stdout: out.stdout,
@@ -134,7 +163,7 @@ impl ClaudeCli for SystemClaude {
             Err(Failure::TimedOut) => Err(format!(
                 "claude {} timed out after {}s",
                 args.first().copied().unwrap_or_default(),
-                COMMAND_TIMEOUT.as_secs()
+                limit.as_secs()
             )),
         }
     }
@@ -1099,6 +1128,7 @@ pub fn sync_workspace(
     workspace: &Path,
     agentic_root: &str,
     spec: Option<&ClaudeSettingsSpec>,
+    budget: Option<Duration>,
 ) -> SyncReport {
     if std::env::var(SKIP_ENV).is_ok_and(|v| !v.is_empty() && v != "0") {
         return SyncReport::default();
@@ -1108,9 +1138,7 @@ pub fn sync_workspace(
     if managed_plugins(spec).is_empty() && previous.is_empty() {
         return SyncReport::default();
     }
-    let cli = SystemClaude {
-        workspace: workspace.to_path_buf(),
-    };
+    let cli = SystemClaude::new(workspace, budget);
     // Plugin updates need consent per revision (asked on a terminal,
     // refused otherwise); each version is asked once.
     let mut gate = super::consent::Gate::open(workspace, false);

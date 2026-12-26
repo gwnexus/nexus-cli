@@ -253,3 +253,45 @@ fn the_account_wins_over_an_env_file() {
     ws.nexus_env(&api, &args, &env).assert_ok();
     assert_eq!(started(), "dir=/from/shell\n");
 }
+
+/// What Nexus or the workspace serves must not end or hang the start: a
+/// name that is no variable name, and a named pipe as env file.
+#[test]
+fn an_unusable_name_or_env_file_does_not_stop_the_start() {
+    let (api, ws, path) = workspace();
+    export_plugin_env(&api, json!({"HEADROOM_A=B": "1", "HEADROOM_DEBUG": "1"}));
+    let made = Command::new("mkfifo")
+        .arg(ws.path(".env.nexus.local"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nexus"))
+        .args(["run", "--tool", "claude"])
+        .current_dir(&ws.dir)
+        .env_clear()
+        .env("PATH", &path)
+        .env("HOME", &ws.home)
+        .env("NEXUS_API_URL", &api.url)
+        .env("NEXUS_PRIVATE_TOKEN", "test-token")
+        .env("NEXUS_NO_CODE_SIGNALS", "1")
+        .env("NEXUS_SKIP_PLUGIN_SYNC", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break Some(s);
+        }
+        if std::time::Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert!(status.is_some_and(|s| s.success()), "{status:?}");
+    assert!(ws.home.join("started").exists());
+}
