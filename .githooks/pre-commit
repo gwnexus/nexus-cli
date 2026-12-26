@@ -38,7 +38,8 @@ else
 fi
 
 # --- 2. Rust fmt + clippy (only if Rust files are staged) ------------------
-RUST_STAGED=$(git diff --cached --name-only --diff-filter=ACM | grep '\.rs$' || true)
+# Deletions and both sides of a rename count too: a `mod` line may be left.
+RUST_STAGED=$(git diff --cached --name-only --no-renames | grep '\.rs$' || true)
 
 if [ -z "$RUST_STAGED" ]; then
   exit 0

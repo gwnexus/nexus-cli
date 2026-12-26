@@ -100,7 +100,7 @@ pub async fn run(api_url: &str, dry_run: bool, auto_yes: bool) -> anyhow::Result
     // Step 4: Resolve Markdown links
     let mut referenced_docs: Vec<ImportReferencedDoc> = Vec::new();
     for af in &detected {
-        let refs = extract_markdown_links(&af.body, &workspace);
+        let refs = extract_markdown_links(&af.body, &workspace, &af.target_path);
         referenced_docs.extend(refs);
     }
 
@@ -462,7 +462,9 @@ fn normalize_link(link: &str) -> Option<String> {
 ///
 /// Parses `[text](path)` links, filters to local `.md`/`.txt` files,
 /// reads their content, and returns them as `ImportReferencedDoc` structs.
-fn extract_markdown_links(body: &str, workspace: &Path) -> Vec<ImportReferencedDoc> {
+/// Links are relative to `file`, the workspace path of the file with `body`.
+fn extract_markdown_links(body: &str, workspace: &Path, file: &str) -> Vec<ImportReferencedDoc> {
+    let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
     let mut docs = Vec::new();
     let link_re = Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").unwrap();
 
@@ -482,7 +484,10 @@ fn extract_markdown_links(body: &str, workspace: &Path) -> Vec<ImportReferencedD
 
         // Lexically normalized (`./a.md`, `docs/../a.md`), then the same
         // containment and `.git` rules as the scan targets.
-        let Some(rel) = normalize_link(path) else {
+        if path.starts_with('/') {
+            continue;
+        }
+        let Some(rel) = normalize_link(format!("{dir}/{path}").trim_start_matches('/')) else {
             continue;
         };
         let resolved = workspace.join(&rel);
@@ -502,7 +507,7 @@ fn extract_markdown_links(body: &str, workspace: &Path) -> Vec<ImportReferencedD
             docs.push(ImportReferencedDoc {
                 title: text.to_string(),
                 body: content,
-                source_path: path.to_string(),
+                source_path: rel,
             });
         }
     }
@@ -563,7 +568,8 @@ mod tests {
         fs::write(ws.path().join(".git/config"), "token=secret").unwrap();
         std::os::unix::fs::symlink(".git/config", ws.path().join("config.txt")).unwrap();
         fs::write(ws.path().join("guide.md"), "guide").unwrap();
-        let docs = extract_markdown_links("[cfg](config.txt) [g](./guide.md)", ws.path());
+        let docs =
+            extract_markdown_links("[cfg](config.txt) [g](./guide.md)", ws.path(), "CLAUDE.md");
         assert_eq!(docs.len(), 1, "{docs:?}");
         assert_eq!(docs[0].body, "guide");
     }
@@ -769,7 +775,7 @@ Some text about architecture.
 Also check [Google](https://google.com) and [anchor](#section).
 "#;
 
-        let docs = extract_markdown_links(body, &tmp);
+        let docs = extract_markdown_links(body, &tmp, "AGENTS.md");
         assert_eq!(docs.len(), 1);
         assert_eq!(docs[0].title, "Architecture Guide");
         assert_eq!(docs[0].source_path, "docs/guide.md");
@@ -779,13 +785,32 @@ Also check [Google](https://google.com) and [anchor](#section).
     }
 
     #[test]
+    fn test_markdown_links_are_relative_to_their_file() {
+        let ws = tempfile::tempdir().unwrap();
+        fs::create_dir_all(ws.path().join(".claude/docs")).unwrap();
+        fs::create_dir_all(ws.path().join("docs")).unwrap();
+        fs::write(ws.path().join(".claude/docs/g.md"), "inner").unwrap();
+        fs::write(ws.path().join("docs/g.md"), "outer").unwrap();
+        let body = "[a](docs/g.md) [b](../docs/g.md) [c](../../x.md) [d](/docs/g.md)";
+        let docs = extract_markdown_links(body, ws.path(), ".claude/CLAUDE.md");
+        let found: Vec<_> = docs
+            .iter()
+            .map(|d| (d.source_path.as_str(), d.body.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [(".claude/docs/g.md", "inner"), ("docs/g.md", "outer")]
+        );
+    }
+
+    #[test]
     fn test_extract_markdown_links_skips_missing() {
         let tmp = std::env::temp_dir().join("nexus_test_import_links_missing");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
         let body = "See [missing file](docs/nonexistent.md)";
-        let docs = extract_markdown_links(body, &tmp);
+        let docs = extract_markdown_links(body, &tmp, "AGENTS.md");
         assert!(docs.is_empty());
 
         let _ = fs::remove_dir_all(&tmp);

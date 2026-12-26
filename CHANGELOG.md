@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Dispatch runner:** every hub has its own file, also when a host name contains `_` (such a runner must be registered again), a registration of an earlier version stays listed next to others, and `nexus dispatch status` no longer moves files.
 - **The dispatches pane takes over a fixed pane size** such as `size=20`, not only a percentage.
 - **Plugin checks** keep text from Nexus in one line, and the Sentry check accepts a trusted host with port 443.
+- **`nexus import` resolves links relative to the file they are in,** so a link in `.claude/CLAUDE.md` no longer imports a file of the same name from the root.
+- **`nexus status --agents --watch`** notices a log that was written anew and keeps special characters intact.
+- **`nexus project status`** shows `NEXUS_PROJECT_TOKEN` as the active token when it overrides the stored one.
+- **`nexus env set --dry-run`** shows the preview after a concurrent change instead of asking.
+- **`nexus classification set`** can drop an override whose removal leaves the effective level unchanged.
 - **The compression summary after a session** no longer shows one from the second before the start.
 
 ## [0.56.1] - 2026-12-26
