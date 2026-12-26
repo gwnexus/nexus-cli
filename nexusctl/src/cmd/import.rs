@@ -70,6 +70,43 @@ const DIRECTIVE_KEYWORDS: &[&str] = &[
 // Public entry point
 // ---------------------------------------------------------------------------
 
+/// What the workspace has to import.
+struct Prepared {
+    detected: Vec<ImportAgenticFile>,
+    directives: Vec<ImportDirective>,
+    referenced_docs: Vec<ImportReferencedDoc>,
+}
+
+fn prepare(workspace: &Path) -> Prepared {
+    let detected = scan_agentic_files(workspace);
+    let directives = detected
+        .iter()
+        .filter(|af| af.category == "agent")
+        .flat_map(|af| extract_directives(&af.file_key, &af.body))
+        .collect();
+    let referenced_docs = detected
+        .iter()
+        .flat_map(|af| extract_markdown_links(&af.body, workspace, &af.target_path))
+        .collect();
+    Prepared {
+        detected,
+        directives,
+        referenced_docs,
+    }
+}
+
+fn confirm_import() -> anyhow::Result<bool> {
+    print!(
+        "   {} Import into Nexus project? [y/N] ",
+        style("?").bold().cyan()
+    );
+    io::stdout().flush()?;
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    let answer = input.trim().to_lowercase();
+    Ok(answer == "y" || answer == "yes")
+}
+
 /// Run the `nexus import` command.
 pub async fn run(api_url: &str, dry_run: bool, auto_yes: bool) -> anyhow::Result<()> {
     let workspace = std::env::current_dir()?;
@@ -77,8 +114,12 @@ pub async fn run(api_url: &str, dry_run: bool, auto_yes: bool) -> anyhow::Result
     // Step 1: Resolve project
     let project_id = config::resolve_project_id(None, Some(&workspace))?;
 
-    // Step 2: Scan for agentic files
-    let detected = scan_agentic_files(&workspace);
+    // Steps 2 to 4: scan, extract directives, resolve links
+    let Prepared {
+        detected,
+        directives,
+        referenced_docs,
+    } = tokio::task::spawn_blocking(move || prepare(&workspace)).await?;
 
     if detected.is_empty() {
         println!(
@@ -86,22 +127,6 @@ pub async fn run(api_url: &str, dry_run: bool, auto_yes: bool) -> anyhow::Result
             style("i").bold().blue()
         );
         return Ok(());
-    }
-
-    // Step 3: Extract directives from agent-category files
-    let mut directives: Vec<ImportDirective> = Vec::new();
-    for af in &detected {
-        if af.category == "agent" {
-            let extracted = extract_directives(&af.file_key, &af.body);
-            directives.extend(extracted);
-        }
-    }
-
-    // Step 4: Resolve Markdown links
-    let mut referenced_docs: Vec<ImportReferencedDoc> = Vec::new();
-    for af in &detected {
-        let refs = extract_markdown_links(&af.body, &workspace, &af.target_path);
-        referenced_docs.extend(refs);
     }
 
     // Step 5: Display results
@@ -165,20 +190,9 @@ pub async fn run(api_url: &str, dry_run: bool, auto_yes: bool) -> anyhow::Result
     }
 
     // Step 6: Confirm
-    if !auto_yes {
-        print!(
-            "   {} Import into Nexus project? [y/N] ",
-            style("?").bold().cyan()
-        );
-        io::stdout().flush()?;
-
-        let mut input = String::new();
-        io::stdin().read_line(&mut input)?;
-        let answer = input.trim().to_lowercase();
-        if answer != "y" && answer != "yes" {
-            println!("   {} Import cancelled.\n", style("--").yellow());
-            return Ok(());
-        }
+    if !auto_yes && !tokio::task::spawn_blocking(confirm_import).await?? {
+        println!("   {} Import cancelled.\n", style("--").yellow());
+        return Ok(());
     }
 
     // Step 7: POST to API

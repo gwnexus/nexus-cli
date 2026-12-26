@@ -1401,15 +1401,26 @@ pub fn state_lines(
     lines
 }
 
-pub fn print_state(root: Option<&Path>, level: &str, guard: Option<&ShadowGuard>) {
-    let mut failed = None;
-    let report = match (root, guard) {
-        (Some(root), Some(g)) => run_check(root, g, 50)
-            .map_err(|e| failed = Some(e.to_string()))
-            .ok(),
-        _ => None,
-    };
-    let installed = root.is_some_and(hook_installed);
+/// Print the guard's state for the repository `workspace` is in. The scan
+/// runs off the async threads.
+pub async fn print_state(
+    workspace: &Path,
+    level: &str,
+    guard: Option<&ShadowGuard>,
+) -> anyhow::Result<()> {
+    let (ws, rules) = (workspace.to_path_buf(), guard.cloned());
+    let (report, failed, installed) = tokio::task::spawn_blocking(move || {
+        let root = repo_root(&ws);
+        let (report, failed) = match (&root, &rules) {
+            (Some(root), Some(g)) => match run_check(root, g, 50) {
+                Ok(report) => (Some(report), None),
+                Err(e) => (None, Some(e.to_string())),
+            },
+            _ => (None, None),
+        };
+        (report, failed, root.as_deref().is_some_and(hook_installed))
+    })
+    .await?;
     println!();
     for line in state_lines(level, guard, installed, report.as_ref()) {
         println!("  {line}");
@@ -1417,10 +1428,12 @@ pub fn print_state(root: Option<&Path>, level: &str, guard: Option<&ShadowGuard>
     if let Some(e) = failed {
         println!("  Check:            {} {e}", style("failed:").yellow());
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_dir::TestDir;
     use super::*;
 
     /// Reference-like fixtures, assembled so the source itself passes the
@@ -1486,12 +1499,10 @@ mod tests {
         assert!(ok, "git {args:?}");
     }
 
-    fn repo(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nexus-shadow-guard-{name}"));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    fn repo(name: &str) -> TestDir {
+        let dir = TestDir::new(name);
         git(&dir, &["init", "-q"]);
-        dir.canonicalize().unwrap()
+        dir
     }
 
     #[test]
@@ -1598,7 +1609,6 @@ mod tests {
             .unwrap()
             .commits
             .is_empty());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1746,7 +1756,6 @@ mod tests {
         assert!(git_bytes(&dir, &["ls-files"]).is_some());
         assert!(!is_unborn(&dir));
         assert!(run_check(&dir, &contract_guard(), 5).is_err());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1801,11 +1810,9 @@ mod tests {
         git(&dir, &["add", "a.txt"]);
         fs::write(dir.join(".git/index"), "not an index").unwrap();
         assert!(run_check(&dir, &contract_guard(), 5).is_err());
-        let _ = fs::remove_dir_all(&dir);
         // A repository without commits and an empty index is clean.
         let dir = repo("empty-index");
         assert!(run_check(&dir, &contract_guard(), 5).unwrap().is_clean());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1847,7 +1854,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(check_message_file(&current, &msg).unwrap(), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The cache path as a link to a tracked file: the file keeps its bytes
@@ -1870,7 +1876,6 @@ mod tests {
             "local edit\n"
         );
         assert!(!dir.join(".git/hooks/commit-msg").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A cache git tracks is never overwritten, and the hook stays as is.
@@ -1887,7 +1892,6 @@ mod tests {
         sync(&dir, ".nexus", Some(&g), true);
         assert_eq!(fs::read_to_string(&cache).unwrap(), "{\"mine\": true}\n");
         assert!(!dir.join(".git/hooks/commit-msg").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -1948,7 +1952,6 @@ mod tests {
             sync(&dir, ".agent", Some(&g), false);
             assert!(dir.join(".nexus/generated/shadow-guard.json").exists());
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -2010,7 +2013,6 @@ mod tests {
         );
         assert!(!hook.exists());
         assert_eq!(remove_hook(&dir).unwrap(), HookAction::None);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2041,7 +2043,6 @@ mod tests {
             "#!/bin/sh\necho mine\n"
         );
         assert!(!hooks.join(CHAINED_HOOK).exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2060,7 +2061,6 @@ mod tests {
             "#!/bin/sh\nexit 0\n"
         );
         assert_eq!(remove_hook(&dir).unwrap(), HookAction::None);
-        let _ = fs::remove_dir_all(&dir);
 
         // An untracked hook written by a hook manager.
         let dir = repo("hook-lefthook");
@@ -2074,7 +2074,6 @@ mod tests {
         let a = install_hook(&dir, "g.json").unwrap();
         assert!(matches!(&a, HookAction::Skipped { reason, .. } if reason.contains("lefthook")));
         assert!(!hooks.join(CHAINED_HOOK).exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2089,7 +2088,6 @@ mod tests {
         let a = install_hook(&dir, "g.json").unwrap();
         assert!(matches!(&a, HookAction::Skipped { reason, .. } if reason.contains("tracked")));
         assert!(!dir.join(".githooks/commit-msg").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2104,7 +2102,6 @@ mod tests {
             "#!/bin/sh\necho mine\n"
         );
         assert!(!hooks.join(CHAINED_HOOK).exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2123,7 +2120,6 @@ mod tests {
         git(&dir, &["add", "-A"]);
         let staged = git_bytes(&dir, &["ls-files"]).unwrap();
         assert!(String::from_utf8_lossy(&staged).trim().is_empty());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -2144,7 +2140,6 @@ mod tests {
             install_hook(&dir, "g.json").unwrap(),
             HookAction::Unchanged { path: hook }
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2161,7 +2156,6 @@ mod tests {
             fs::read_to_string(dir.join(".githooks/commit-msg")).unwrap(),
             "#!/bin/sh\nexit 0\n"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2197,7 +2191,6 @@ mod tests {
             .unwrap()
             .success();
         assert!(ignored);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -2219,7 +2212,6 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -2254,7 +2246,6 @@ mod tests {
         assert!(matches!(a, HookAction::Installed { .. }));
         assert!(dir.join("real/hooks/commit-msg").exists());
         assert!(!dir.join("hooks/commit-msg").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2271,7 +2262,6 @@ mod tests {
         assert!(matches!(&a, HookAction::Skipped { reason, .. } if reason.contains("husky")));
         let exclude = fs::read_to_string(dir.join(".git/info/exclude")).unwrap_or_default();
         assert!(!exclude.contains(".githooks/commit-msg"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2283,7 +2273,6 @@ mod tests {
         assert!(dir.join(".githooks/commit-msg").exists());
         let exclude = fs::read_to_string(dir.join(".git/info/exclude")).unwrap();
         assert!(exclude.lines().any(|l| l.trim() == ".githooks/commit-msg"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2544,6 +2533,5 @@ mod tests {
             .status
             .success());
         assert!(commit(&[], "fix(api): handle null ids").status.success());
-        let _ = fs::remove_dir_all(&dir);
     }
 }

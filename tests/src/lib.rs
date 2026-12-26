@@ -1,5 +1,14 @@
 //! Integration and unit tests for nexus-core modules.
 
+/// A client that leaves the machine identity of the user alone.
+#[cfg(test)]
+fn test_client(
+    url: &str,
+    token: Option<String>,
+) -> Result<nexus_core::api::NexusClient, nexus_core::Error> {
+    nexus_core::api::NexusClient::with_machine_id(url, token, Some("test-machine".into()))
+}
+
 #[cfg(test)]
 mod auth_tests;
 
@@ -9,7 +18,6 @@ mod client_tests;
 #[cfg(test)]
 mod config_tests;
 
-#[cfg(test)]
 #[cfg(test)]
 mod error_tests;
 

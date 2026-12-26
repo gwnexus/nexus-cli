@@ -107,6 +107,22 @@ fn an_unanswered_headroom_request_does_not_stop_the_start() {
     assert!(!ws.home.join("started").exists(), "{}", out.all());
 }
 
+/// The rows about plugins describe one answer of the hub.
+#[test]
+fn a_start_asks_for_the_plugin_state_once() {
+    let (api, ws, path) = workspace();
+    export_plugin_env(&api, json!({"HEADROOM_MODE": "transform"}));
+    api.route("GET", &preflight_path(), 503, json!({"error": "down"}));
+    api.clear_requests();
+    let out = start(&api, &ws, &path);
+    out.assert_ok();
+    out.assert_contains("live preflight failed");
+    out.assert_contains("hub preflight failed");
+    let asked = api.requests();
+    let asked = asked.iter().filter(|r| r.path == preflight_path()).count();
+    assert_eq!(asked, 1);
+}
+
 /// What the started tool sees of the env files: only allowed names, whatever
 /// the checks do; the rest is named in one warning, never with a value.
 #[test]

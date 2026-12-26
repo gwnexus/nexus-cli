@@ -115,6 +115,17 @@ pub(crate) fn scaffold(workspace: &Path, shadow_level: Option<&str>) -> VaultRep
     }
 }
 
+/// [`scaffold`] off the async threads, then print what it did.
+pub(crate) async fn scaffold_and_report(
+    workspace: &Path,
+    shadow_level: Option<&str>,
+) -> anyhow::Result<()> {
+    let (ws, level) = (workspace.to_path_buf(), shadow_level.map(str::to_string));
+    let report = tokio::task::spawn_blocking(move || scaffold(&ws, level.as_deref())).await?;
+    print_report(&report);
+    Ok(())
+}
+
 /// Print the report as link/init summary lines.
 pub(crate) fn print_report(report: &VaultReport) {
     for path in &report.created {

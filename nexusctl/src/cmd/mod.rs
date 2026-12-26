@@ -52,6 +52,8 @@ mod start_gate;
 pub(crate) mod stash;
 mod state_cmd;
 pub(crate) mod sync;
+#[cfg(test)]
+mod test_dir;
 mod upgrade;
 pub(crate) mod vault;
 pub(crate) mod workspace_state;

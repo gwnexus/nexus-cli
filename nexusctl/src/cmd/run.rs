@@ -1236,33 +1236,34 @@ pub async fn run(
         // work onto tokio's dedicated blocking thread pool, so ctrl_c() can
         // actually win the race at any time.
         let workspace_for_git = workspace.clone();
+        let before = head_before.clone();
         let summary_result = tokio::select! {
             _ = tokio::signal::ctrl_c() => None,
             result = async {
-                let (head_after, tags_after) = tokio::task::spawn_blocking(move || {
-                    (git_head_sha(&workspace_for_git), git_tags(&workspace_for_git))
+                let (git_changes, tags_after) = tokio::task::spawn_blocking(move || {
+                    let ws = &workspace_for_git;
+                    (git_changes(ws, before.as_deref()), git_tags(ws))
                 })
                 .await
-                .unwrap_or((None, Vec::new()));
+                .unwrap_or_default();
                 let (token_stats, activity_stats) = if !no_db {
                     fetch_session_stats(api_url, &workspace).await
                 } else {
                     (None, None)
                 };
-                Some((head_after, tags_after, token_stats, activity_stats))
+                Some((git_changes, tags_after, token_stats, activity_stats))
             } => result,
         };
 
         spinner.finish_and_clear();
 
         match summary_result {
-            Some((head_after, tags_after, token_stats, activity_stats)) => {
+            Some((git_changes, tags_after, token_stats, activity_stats)) => {
                 print_session_summary(
                     &workspace,
                     elapsed,
                     exit_code,
-                    head_before.as_deref(),
-                    head_after.as_deref(),
+                    &git_changes,
                     &tags_before,
                     &tags_after,
                     run_start_ms,
@@ -2445,6 +2446,29 @@ fn headroom_request_failed(e: &nexus_core::Error) -> CheckResult {
     }
 }
 
+/// What the pre-launch checks mean for the start.
+#[derive(Debug, PartialEq, Eq)]
+enum LaunchDecision {
+    /// Never started, not even with `--force`.
+    Stop,
+    /// The operator decides.
+    Ask,
+    Go,
+}
+
+fn launch_decision(checks: &[(&str, CheckResult)], force: bool) -> LaunchDecision {
+    let mut failed = checks.iter().filter(|(_, c)| c.is_fail()).peekable();
+    if failed.peek().is_none() {
+        LaunchDecision::Go
+    } else if failed.any(|(label, _)| *label == "Billing Auth") {
+        LaunchDecision::Stop
+    } else if force {
+        LaunchDecision::Go
+    } else {
+        LaunchDecision::Ask
+    }
+}
+
 /// Run pre-launch checks and return `true` if the tool should be launched.
 #[allow(clippy::too_many_arguments)]
 async fn run_prelaunch_checks(
@@ -2597,6 +2621,18 @@ async fn run_prelaunch_checks(
     // *before* the tool launches, not just in a JSONL log file afterwards.
     let headroom_mode = launch_env.value("HEADROOM_MODE");
 
+    // Asked once: this row and the plugin rows below describe the same answer.
+    let hub = if no_db {
+        None
+    } else {
+        super::plugin_env::ask_hub(
+            api_url,
+            resolved_token.as_deref(),
+            linked_project_id.as_deref(),
+        )
+        .await
+    };
+
     let headroom_check = match (&headroom_mode, &linked_project_id, &resolved_token) {
         (Some(m), _, _) if m != "transform" => CheckResult::Warn(format!(
             "HEADROOM_MODE={} (expected 'transform' for full compression)",
@@ -2614,22 +2650,18 @@ async fn run_prelaunch_checks(
         (Some(_), _, None) => CheckResult::Warn(
             "HEADROOM_MODE=transform, but not authenticated: run 'nexus login'".into(),
         ),
-        (Some(m), Some(project_id), Some(token)) => {
-            match NexusClient::new(api_url, Some(token.clone())) {
-                Ok(client) => match client.mcp_preflight(project_id).await {
-                    Ok(preflight) if preflight.headroom_enabled => {
-                        CheckResult::Pass(format!("HEADROOM_MODE={} (preflight verified)", m))
-                    }
-                    Ok(_) => CheckResult::Fail(
-                        "HEADROOM_MODE=transform, but the 'headroom' plugin is not enabled \
-                         for this project on the Nexus platform"
-                            .into(),
-                    ),
-                    Err(e) => headroom_request_failed(&e),
-                },
-                Err(e) => CheckResult::Fail(format!("Could not build API client: {}", e)),
+        (Some(m), Some(_), Some(_)) => match &hub {
+            Some(Ok(preflight)) if preflight.headroom_enabled => {
+                CheckResult::Pass(format!("HEADROOM_MODE={} (preflight verified)", m))
             }
-        }
+            Some(Ok(_)) => CheckResult::Fail(
+                "HEADROOM_MODE=transform, but the 'headroom' plugin is not enabled \
+                 for this project on the Nexus platform"
+                    .into(),
+            ),
+            Some(Err(e)) => headroom_request_failed(e),
+            None => CheckResult::Warn(format!("HEADROOM_MODE={m} (not verified)")),
+        },
     };
     checks.push(("Headroom", headroom_check));
 
@@ -2638,16 +2670,8 @@ async fn run_prelaunch_checks(
         let row = CheckResult::Info("not checked (--no-db)".into());
         checks.push(("Plugin env", row));
     } else {
-        for (_, c) in super::plugin_env::checks(
-            api_url,
-            resolved_token.as_deref(),
-            linked_project_id.as_deref(),
-            workspace,
-            false,
-            secrets,
-            Some(launch_env),
-        )
-        .await
+        for (_, c) in
+            super::plugin_env::checks(hub, workspace, false, secrets, Some(launch_env)).await
         {
             checks.push(("Plugin env", c));
         }
@@ -2667,10 +2691,8 @@ async fn run_prelaunch_checks(
     // either, since it may be legitimately needed elsewhere in the same
     // shell (a different tool, or a non-Claude-Max project run from the
     // same terminal): the user must decide, not us.
-    if checks
-        .iter()
-        .any(|(label, c)| *label == "Billing Auth" && c.is_fail())
-    {
+    let decision = launch_decision(&checks, force);
+    if decision == LaunchDecision::Stop {
         anyhow::bail!(BILLING_ABORT);
     }
 
@@ -2687,7 +2709,7 @@ async fn run_prelaunch_checks(
             fail_count,
         );
         println!();
-        if force {
+        if decision == LaunchDecision::Go {
             println!(
                 "   {} checks failed (--force: continuing anyway)",
                 fail_count
@@ -2925,8 +2947,7 @@ fn print_session_summary(
     workspace: &Path,
     elapsed: std::time::Duration,
     exit_code: i32,
-    head_before: Option<&str>,
-    head_after: Option<&str>,
+    git_changes: &GitChanges,
     tags_before: &[String],
     tags_after: &[String],
     run_start_ms: u64,
@@ -2969,26 +2990,21 @@ fn print_session_summary(
     );
 
     // Git activity
-    let same_head = head_before == head_after;
-    if !same_head {
-        if let (Some(before), Some(_after)) = (head_before, head_after) {
-            // Count commits between before..HEAD
-            let commit_count = git_count_commits(workspace, before);
-            let diff_stat = git_diff_stat(workspace, before);
-
-            println!();
-            println!("  {}:", style("Git Activity").bold());
-            if let Some(n) = commit_count {
+    if *git_changes != GitChanges::Unknown {
+        println!();
+        println!("  {}:", style("Git Activity").bold());
+    }
+    match git_changes {
+        GitChanges::Moved { commits, diff } => {
+            if let Some(n) = commits {
                 println!("    Commits:    {}", n);
             }
-            if let Some(ref stat) = diff_stat {
+            if let Some(stat) = diff {
                 println!("    Changes:    {}", stat);
             }
         }
-    } else {
-        println!();
-        println!("  {}:", style("Git Activity").bold());
-        println!("    {}", style("No commits during session").dim());
+        GitChanges::None => println!("    {}", style("No commits during session").dim()),
+        GitChanges::Unknown => {}
     }
 
     // New releases (tags)
@@ -3159,6 +3175,34 @@ fn git_head_sha(workspace: &Path) -> Option<String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
+/// What a session did to the checked-out commit.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum GitChanges {
+    None,
+    /// HEAD is missing before or after the session.
+    #[default]
+    Unknown,
+    Moved {
+        commits: Option<u64>,
+        diff: Option<String>,
+    },
+}
+
+/// The changes since `before`; both numbers describe the same range.
+fn git_changes(workspace: &Path, before: Option<&str>) -> GitChanges {
+    let after = git_head_sha(workspace);
+    if before == after.as_deref() {
+        return GitChanges::None;
+    }
+    match (before, after) {
+        (Some(before), Some(after)) => GitChanges::Moved {
+            commits: git_count_commits(workspace, before, &after),
+            diff: git_diff_stat(workspace, before, &after),
+        },
+        _ => GitChanges::Unknown,
+    }
+}
+
 fn git_tags(workspace: &Path) -> Vec<String> {
     git_command()
         .args(["tag", "--sort=creatordate"])
@@ -3176,9 +3220,9 @@ fn git_tags(workspace: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn git_count_commits(workspace: &Path, since_sha: &str) -> Option<u64> {
+fn git_count_commits(workspace: &Path, since_sha: &str, until: &str) -> Option<u64> {
     git_command()
-        .args(["rev-list", "--count", &format!("{since_sha}..HEAD")])
+        .args(["rev-list", "--count", &format!("{since_sha}..{until}")])
         .current_dir(workspace)
         .output()
         .ok()
@@ -3191,9 +3235,9 @@ fn git_count_commits(workspace: &Path, since_sha: &str) -> Option<u64> {
         })
 }
 
-fn git_diff_stat(workspace: &Path, since_sha: &str) -> Option<String> {
+fn git_diff_stat(workspace: &Path, since_sha: &str, until: &str) -> Option<String> {
     git_command()
-        .args(["diff", "--shortstat", since_sha, "HEAD"])
+        .args(["diff", "--shortstat", since_sha, until])
         .current_dir(workspace)
         .output()
         .ok()
@@ -4342,8 +4386,8 @@ mod tests {
         );
 
         let start = std::time::Instant::now();
-        let stat = git_diff_stat(&dir, &head);
-        let count = git_count_commits(&dir, &head);
+        let stat = git_diff_stat(&dir, &head, "HEAD");
+        let count = git_count_commits(&dir, &head, "HEAD");
         let tags = git_tags(&dir);
         let elapsed = start.elapsed();
 
@@ -4355,6 +4399,16 @@ mod tests {
         );
         assert!(stat.is_some());
         assert_eq!(count, Some(1));
+        let now = git_head_sha(&dir);
+        assert_eq!(git_changes(&dir, now.as_deref()), GitChanges::None);
+        assert_eq!(git_changes(&dir, None), GitChanges::Unknown);
+        assert_eq!(
+            git_changes(&dir, Some(&head)),
+            GitChanges::Moved {
+                commits: count,
+                diff: stat
+            }
+        );
         assert!(tags.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
@@ -5806,27 +5860,17 @@ mod tests {
 
     #[test]
     fn test_billing_auth_hard_stop_is_not_bypassable_by_force() {
-        // Guards the exact contract the dispatch requested: a Billing Auth
-        // failure must abort even when `force` is true, unlike every other
-        // pre-launch check. This test asserts the invariant at the level of
-        // the check-result classification the abort branch keys off of, so
-        // a future refactor of run_prelaunch_checks cannot silently fold
-        // this check back into the generic --force-bypassable fail path.
-        let checks: Vec<(&str, CheckResult)> = vec![
-            ("Workspace", CheckResult::Pass("ok".into())),
-            (
-                "Billing Auth",
-                billing_auth_check_with(Some("claude-cli"), true, false),
-            ),
-        ];
-        let billing_auth_failed = checks
-            .iter()
-            .any(|(label, c)| *label == "Billing Auth" && c.is_fail());
-        assert!(
-            billing_auth_failed,
-            "Billing Auth check must be classified as Fail so the hard-stop \
-             branch (which ignores --force) fires"
-        );
+        let ok = ("Workspace", CheckResult::Pass("ok".into()));
+        let billing = billing_auth_check_with(Some("claude-cli"), true, false);
+        let other = ("Auth", CheckResult::Fail("no login".into()));
+        let checks = [ok, other, ("Billing Auth", billing)];
+        for force in [false, true] {
+            assert_eq!(launch_decision(&checks, force), LaunchDecision::Stop);
+        }
+        // Any other failure is the operator's choice.
+        assert_eq!(launch_decision(&checks[..2], false), LaunchDecision::Ask);
+        assert_eq!(launch_decision(&checks[..2], true), LaunchDecision::Go);
+        assert_eq!(launch_decision(&checks[..1], false), LaunchDecision::Go);
     }
 
     #[test]

@@ -205,7 +205,7 @@ pub async fn validate(
         anyhow::bail!("File not found: {}", path);
     }
 
-    let content = fs::read_to_string(file_path)?;
+    let content = tokio::fs::read_to_string(file_path).await?;
     let (frontmatter, _body) = parse_frontmatter(&content);
 
     let mut errors: Vec<String> = Vec::new();
@@ -282,6 +282,30 @@ pub async fn validate(
     Ok(())
 }
 
+/// The profile at `path`, or every `.md` profile in that directory.
+fn read_profiles(path: &Path) -> anyhow::Result<Vec<nexus_core::api::ActorImportEntry>> {
+    let files = if path.is_dir() {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?.path();
+            if entry.extension().is_some_and(|ext| ext == "md") {
+                entries.push(entry);
+            }
+        }
+        entries
+    } else {
+        vec![path.to_path_buf()]
+    };
+    files
+        .iter()
+        .map(|file| {
+            let content = fs::read_to_string(file)?;
+            let stem = file.file_stem().and_then(|s| s.to_str());
+            Ok(import_entry(&content, stem.unwrap_or("unknown")))
+        })
+        .collect()
+}
+
 /// Import actor profiles from local markdown files into the Actor Registry.
 pub async fn import(api_url: &str, path: &str, cli_project_id: Option<&str>) -> anyhow::Result<()> {
     let workspace = std::env::current_dir()?;
@@ -291,34 +315,12 @@ pub async fn import(api_url: &str, path: &str, cli_project_id: Option<&str>) -> 
         anyhow::anyhow!("No authentication token found. Run 'nexus login' first.")
     })?;
 
-    let file_path = Path::new(path);
-    let files = if file_path.is_dir() {
-        // Import all .md files in the directory
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(file_path)? {
-            let entry = entry?;
-            if entry.path().extension().is_some_and(|ext| ext == "md") {
-                entries.push(entry.path());
-            }
-        }
-        entries
-    } else {
-        vec![file_path.to_path_buf()]
-    };
+    let source = Path::new(path).to_path_buf();
+    let import_entries = tokio::task::spawn_blocking(move || read_profiles(&source)).await??;
 
-    if files.is_empty() {
+    if import_entries.is_empty() {
         println!("   {} No .md files found at: {}", style("·").dim(), path);
         return Ok(());
-    }
-
-    let mut import_entries = Vec::new();
-    for file in &files {
-        let content = fs::read_to_string(file)?;
-        let stem = file
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("unknown");
-        import_entries.push(import_entry(&content, stem));
     }
 
     println!(

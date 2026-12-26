@@ -1,7 +1,7 @@
 //! `nexus env` backend contract:
 //! `GET`/`PATCH /api/mcp/projects/{id}/settings` against a local stub.
 
-use nexus_core::api::{NexusClient, SettingsPatchOutcome};
+use nexus_core::api::SettingsPatchOutcome;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -66,7 +66,7 @@ fn set_hud() -> serde_json::Map<String, serde_json::Value> {
 #[tokio::test]
 async fn test_get_settings() {
     let (url, req) = stub("200 OK", SETTINGS).await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let resp = client.get_project_settings("p1").await.unwrap();
     assert_eq!(resp.revision, "rev-1");
     assert_eq!(resp.schema[0].key, "claude.hud");
@@ -83,7 +83,7 @@ async fn test_get_settings() {
 #[tokio::test]
 async fn test_patch_settings_applied_sends_contract_body() {
     let (url, req) = stub("200 OK", SETTINGS).await;
-    let client = NexusClient::new(&url, Some("t".into())).unwrap();
+    let client = crate::test_client(&url, Some("t".into())).unwrap();
     match client
         .patch_project_settings("p1", &set_hud(), true, Some("rev-1"))
         .await
@@ -116,7 +116,7 @@ async fn test_patch_settings_400_details() {
         r#"{"error": "Validation failed", "details": [{"field": "claude.hud", "message": "must be one of off, minimal"}]}"#,
     )
     .await;
-    let client = NexusClient::new(&url, Some("t".into())).unwrap();
+    let client = crate::test_client(&url, Some("t".into())).unwrap();
     match client
         .patch_project_settings("p1", &set_hud(), false, None)
         .await
@@ -143,7 +143,7 @@ async fn test_patch_settings_403() {
         r#"{"error": "Changing project settings requires project admin rights"}"#,
     )
     .await;
-    let client = NexusClient::new(&url, Some("t".into())).unwrap();
+    let client = crate::test_client(&url, Some("t".into())).unwrap();
     match client
         .patch_project_settings("p1", &set_hud(), false, None)
         .await
@@ -161,7 +161,7 @@ async fn test_patch_settings_409_revision() {
         r#"{"error": "Settings changed since they were read", "revision": "rev-2"}"#,
     )
     .await;
-    let client = NexusClient::new(&url, Some("t".into())).unwrap();
+    let client = crate::test_client(&url, Some("t".into())).unwrap();
     match client
         .patch_project_settings("p1", &set_hud(), false, Some("rev-1"))
         .await

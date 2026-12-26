@@ -911,10 +911,11 @@ pub async fn set_level(
         true,
     );
     super::shadow_guard::print_state(
-        super::shadow_guard::repo_root(&workspace).as_deref(),
+        &workspace,
         export.shadow.as_deref().unwrap_or(level),
         export.shadow_guard.as_ref(),
-    );
+    )
+    .await?;
     Ok(Some((report, agentic_root)))
 }
 
@@ -1341,7 +1342,9 @@ pub async fn check(api_url: &str, commits: usize, json: bool) -> anyhow::Result<
         }
         return Ok(0);
     };
-    let report = super::shadow_guard::run_check(&root, &guard, commits)?;
+    let report =
+        tokio::task::spawn_blocking(move || super::shadow_guard::run_check(&root, &guard, commits))
+            .await??;
     if json {
         let mut value = serde_json::to_value(&report)?;
         value["clean"] = serde_json::Value::Bool(report.is_clean());
@@ -1381,11 +1384,8 @@ pub async fn status_with_server(api_url: &str) -> anyhow::Result<()> {
                     style("●").cyan().bold(),
                     style(level).bold()
                 );
-                super::shadow_guard::print_state(
-                    super::shadow_guard::repo_root(&workspace).as_deref(),
-                    level,
-                    export.shadow_guard.as_ref(),
-                );
+                super::shadow_guard::print_state(&workspace, level, export.shadow_guard.as_ref())
+                    .await?;
                 println!();
                 let entries = server_exclude_entries(&workspace);
                 if entries.is_empty() {

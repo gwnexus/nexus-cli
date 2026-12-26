@@ -1,6 +1,5 @@
 //! Agent-file sync contract: `af_sync` push against a local stub.
 
-use nexus_core::api::NexusClient;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -56,7 +55,7 @@ async fn test_sync_push_sends_local_body_and_reads_content_hash() {
         r#"{"file_key": ".cursorrules", "sync_status": "synced", "content_hash": "abc", "direction": "push"}"#,
     )
     .await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let resp = client
         .sync_file("p1", ".cursorrules", "push", Some("rules\n"), Some("abc"))
         .await
@@ -80,7 +79,7 @@ async fn test_sync_push_rejection_is_an_error() {
         r#"{"error": "local_body is required for push"}"#,
     )
     .await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let err = client
         .sync_file("p1", ".cursorrules", "push", Some("x"), None)
         .await

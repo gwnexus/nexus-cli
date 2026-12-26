@@ -284,9 +284,31 @@ fn tail(content: &str, n: usize) -> Vec<&str> {
     lines[lines.len().saturating_sub(n)..].to_vec()
 }
 
+/// How much of the log's end is read; the file grows without limit.
+const LOG_WINDOW: u64 = 64 * 1024;
+
+/// The whole lines in the last `window` bytes of a file.
+fn read_end(path: &Path, window: u64) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(window);
+    // One byte earlier: a line that starts exactly at the window is whole.
+    file.seek(SeekFrom::Start(start.saturating_sub(1)))?;
+    let mut buf = Vec::new();
+    file.take(window + 1).read_to_end(&mut buf)?;
+    let from = match start {
+        0 => 0,
+        _ => buf
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(buf.len(), |p| p + 1),
+    };
+    Ok(String::from_utf8_lossy(&buf[from..]).into_owned())
+}
+
 /// The last lines of zellij's log, if it can be read.
 pub fn log_tail(n: usize) -> Option<Vec<String>> {
-    let content = std::fs::read_to_string(log_path()).ok()?;
+    let content = read_end(&log_path(), LOG_WINDOW).ok()?;
     Some(tail(&content, n).into_iter().map(str::to_string).collect())
 }
 
@@ -436,6 +458,17 @@ mod tests {
         assert!(session_start_check("p", Resurrect)
             .message()
             .contains("resurrect"));
+    }
+
+    #[test]
+    fn test_read_end_returns_whole_lines_of_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("zellij.log");
+        std::fs::write(&log, "first\nsecond\nthird\n").unwrap();
+        assert_eq!(read_end(&log, 100).unwrap(), "first\nsecond\nthird\n");
+        assert_eq!(read_end(&log, 13).unwrap(), "second\nthird\n");
+        assert_eq!(read_end(&log, 12).unwrap(), "third\n");
+        assert_eq!(read_end(&log, 3).unwrap(), "");
     }
 
     #[test]

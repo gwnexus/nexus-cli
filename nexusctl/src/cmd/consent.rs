@@ -403,18 +403,15 @@ pub fn collect_agent_export(
         items.extend(registry_plugin_items(workspace, af));
     }
 
-    let target = if is_claude {
-        ".mcp.json"
-    } else {
-        "opencode.json"
-    };
+    let target = mcp_file(is_claude);
+    let local_servers = read_json(workspace, target);
     let mut names: Vec<&String> = af.mcp_servers.keys().collect();
     names.sort();
     for name in names {
         let cfg = &af.mcp_servers[name];
         let value = mcp_value(cfg);
         let fingerprint = sha256_hex(&canonical(&value));
-        let local = local_mcp(workspace, is_claude, name);
+        let local = local_mcp(&local_servers, is_claude, name);
         let argv = mcp_argv(cfg);
         items.push(Item {
             kind: Kind::McpServer,
@@ -846,15 +843,19 @@ fn mask_env(value: &Value) -> Value {
     out
 }
 
-/// The MCP server `name` as the local `.mcp.json` / `opencode.json` has it,
-/// read back into the export's shape.
-fn local_mcp(workspace: &Path, is_claude: bool, name: &str) -> Option<McpServerConfig> {
-    let (file, block) = if is_claude {
-        (".mcp.json", "mcpServers")
+/// The file with the MCP servers.
+fn mcp_file(is_claude: bool) -> &'static str {
+    if is_claude {
+        ".mcp.json"
     } else {
-        ("opencode.json", "mcp")
-    };
-    let root = read_json(workspace, file);
+        "opencode.json"
+    }
+}
+
+/// The MCP server `name` as `root`, the content of [`mcp_file`], has it,
+/// read back into the export's shape.
+fn local_mcp(root: &Value, is_claude: bool, name: &str) -> Option<McpServerConfig> {
+    let block = if is_claude { "mcpServers" } else { "mcp" };
     let entry = root.get(block)?.get(name)?;
     let strings = |v: Option<&Value>| -> Vec<String> {
         v.and_then(Value::as_array)
@@ -1652,6 +1653,7 @@ fn hold_agent_export(
     is_claude: bool,
 ) {
     let settings = read_json(workspace, ".claude/settings.json");
+    let local_servers = read_json(workspace, mcp_file(is_claude));
     let mut drop_files = Vec::new();
     let mut drop_hooks = Vec::new();
     let mut drop_slugs: Vec<String> = Vec::new();
@@ -1716,7 +1718,7 @@ fn hold_agent_export(
                     hold_entry(spec, "extraKnownMarketplaces", name, local);
                 }
             }
-            Slot::McpServer(name) => match local_mcp(workspace, is_claude, name) {
+            Slot::McpServer(name) => match local_mcp(&local_servers, is_claude, name) {
                 Some(local) => {
                     af.mcp_servers.insert(name.clone(), local);
                 }
@@ -2105,17 +2107,18 @@ mod tests {
             "opencode.json",
             r#"{"mcp":{"kept":{"type":"local","command":["npx","-y","kept"],"environment":{"TOKEN":"{env:TOKEN}"}}}}"#,
         );
-        let claude = local_mcp(ws.path(), true, "kept").unwrap();
+        let servers = |is_claude| read_json(ws.path(), mcp_file(is_claude));
+        let claude = local_mcp(&servers(true), true, "kept").unwrap();
         assert_eq!(claude.command, ["npx", "-y", "kept"]);
         assert_eq!(claude.env_keys, ["TOKEN"]);
         assert_eq!(
             claude.environment.get("MODE").map(String::as_str),
             Some("on")
         );
-        let opencode = local_mcp(ws.path(), false, "kept").unwrap();
+        let opencode = local_mcp(&servers(false), false, "kept").unwrap();
         let export = agent_export();
         assert_eq!(mcp_value(&opencode), mcp_value(&export.mcp_servers["kept"]));
-        assert!(local_mcp(ws.path(), true, "missing").is_none());
+        assert!(local_mcp(&servers(true), true, "missing").is_none());
     }
 
     #[test]

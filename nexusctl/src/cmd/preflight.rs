@@ -379,16 +379,8 @@ pub async fn run(api_url: &str, live: bool, json: bool) -> anyhow::Result<()> {
         (Some(id), Ok(client)) => Setting::fetch(&client, id, &cwd).await,
         (id, _) => Setting::recorded(&cwd, id.unwrap_or_default()),
     };
-    let plugin_checks = super::plugin_env::checks(
-        api_url,
-        token.as_deref(),
-        project_id.as_deref(),
-        &cwd,
-        live,
-        secrets,
-        None,
-    )
-    .await;
+    let hub = super::plugin_env::ask_hub(api_url, token.as_deref(), project_id.as_deref()).await;
+    let plugin_checks = super::plugin_env::checks(hub, &cwd, live, secrets, None).await;
     for (label, c) in &plugin_checks {
         print_check(label, c);
     }

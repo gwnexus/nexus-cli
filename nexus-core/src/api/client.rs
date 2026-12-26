@@ -77,7 +77,20 @@ impl NexusClient {
     /// Create a new Nexus API client.
     ///
     /// Enforces HTTPS for the base URL unless it targets localhost.
+    /// The machine identity is read, or created on first use.
     pub fn new(base_url: &str, token: Option<String>) -> Result<Self, Error> {
+        let mut client = Self::with_machine_id(base_url, token, None)?;
+        client.machine_id = crate::machine::resolve_machine_id().ok();
+        Ok(client)
+    }
+
+    /// [`NexusClient::new`] with a given machine identity; the stored one is
+    /// neither read nor created.
+    pub fn with_machine_id(
+        base_url: &str,
+        token: Option<String>,
+        machine_id: Option<String>,
+    ) -> Result<Self, Error> {
         // Credentials in the URL would show up in errors and logs; the API
         // authenticates with the bearer token only.
         if crate::secret::url_has_credentials(base_url) {
@@ -115,7 +128,7 @@ impl NexusClient {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
-            machine_id: crate::machine::resolve_machine_id().ok(),
+            machine_id,
         })
     }
 

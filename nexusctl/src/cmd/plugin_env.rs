@@ -349,35 +349,43 @@ pub(crate) async fn sentry_live(
     Some(live_result(org, probe(url, &token).await))
 }
 
-/// Everything `nexus preflight` shows for plugins: the variable and setting
-/// lines, then (with `live`) the Sentry live check. `launch` is what a start
-/// in progress sets for the tool; without it the env files are read.
-pub(crate) async fn checks(
+/// The hub's preflight answer; `None` without a login or a linked project.
+pub(crate) async fn ask_hub(
     api_url: &str,
     token: Option<&str>,
     project_id: Option<&str>,
+) -> Option<Result<McpPreflightResponse, nexus_core::Error>> {
+    let (token, project_id) = (token?, project_id?);
+    Some(match NexusClient::new(api_url, Some(token.to_string())) {
+        Ok(client) => client.mcp_preflight(project_id).await,
+        Err(e) => Err(e),
+    })
+}
+
+/// Everything `nexus preflight` shows for plugins: the variable and setting
+/// lines from the hub's answer `hub`, then (with `live`) the Sentry live check. `launch` is what a start
+/// in progress sets for the tool; without it the env files are read.
+pub(crate) async fn checks(
+    hub: Option<Result<McpPreflightResponse, nexus_core::Error>>,
     workspace: &Path,
     live: bool,
     secrets: Setting,
     launch: Option<&EnvFiles>,
 ) -> Vec<(&'static str, CheckResult)> {
-    let (Some(token), Some(project_id)) = (token, project_id) else {
+    let Some(resp) = hub else {
         return vec![(
             "plugin-env",
             CheckResult::Warn("skipped (needs login and a linked project)".into()),
         )];
     };
-    let resp = match NexusClient::new(api_url, Some(token.to_string())) {
-        Ok(client) => client.mcp_preflight(project_id).await,
-        Err(e) => {
+    let resp = match resp {
+        Ok(r) => r,
+        Err(nexus_core::Error::Config(e)) => {
             return vec![(
                 "plugin-env",
                 CheckResult::Fail(format!("client error: {e}")),
             )];
         }
-    };
-    let resp = match resp {
-        Ok(r) => r,
         Err(e) => {
             return vec![(
                 "plugin-env",

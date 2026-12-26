@@ -2428,7 +2428,14 @@ mod tests {
         write_claude_agents(&dir, ".nexus", &[], &[], &restricted).unwrap();
         assert!(!dir.join(".claude/agents/spark-coder.md").exists());
 
-        // A locally edited file is kept.
+        // A recorded delegate with a local edit is kept.
+        write_claude_agents(&dir, ".nexus", &[], &[], &open).unwrap();
+        crate::cmd::pull::record_generated_many(
+            &dir,
+            ".nexus",
+            &claude_agent_files(&[], &[], &open),
+        )
+        .unwrap();
         fs::write(dir.join(".claude/agents/spark-coder.md"), "mine").unwrap();
         write_claude_agents(&dir, ".nexus", &[], &[], &restricted).unwrap();
         assert!(dir.join(".claude/agents/spark-coder.md").exists());

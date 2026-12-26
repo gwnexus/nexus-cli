@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Ctrl+C skips the whole summary after a session,** also while git still counts the changes.
+- **`nexus run` asks for the plugin state once per start,** so the Headroom and plugin lines describe the same answer.
+- **A failed Zellij start** shows the end of a very large log without reading all of it.
+
 ## [0.56.2] - 2026-12-26
 
 ### Fixed

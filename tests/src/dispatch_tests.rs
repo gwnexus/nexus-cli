@@ -1,6 +1,6 @@
 //! Dispatch list contract: `dispatch_inbox` / `dispatch_outbox` against a local stub.
 
-use nexus_core::api::{NexusClient, DISPATCH_LIST_LIMIT};
+use nexus_core::api::DISPATCH_LIST_LIMIT;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -14,7 +14,7 @@ async fn test_list_dispatches_sends_filter_and_limit() {
         r#"{"action":"dispatch_inbox","project_id":"p1","count":1,"dispatches":[{"id":"d1","source_project_id":"p2","target_project_id":"p1","title":"t","type":"bug_report","priority":"high","status":"open","blocking":true,"created_at":"2026-11-06T12:39:21.306961+00:00","updated_at":"2026-11-06T12:40:00+00:00"}],"letters":[]}"#,
     )
     .await;
-    let client = NexusClient::new(&url, Some("nxs_pat_test".into())).unwrap();
+    let client = crate::test_client(&url, Some("nxs_pat_test".into())).unwrap();
     let resp = client
         .list_dispatches("dispatch_inbox", "p1", &["open", "blocked"])
         .await
@@ -59,7 +59,7 @@ async fn test_list_dispatches_retries_a_dropped_connection() {
         );
         second.write_all(resp.as_bytes()).await.unwrap();
     });
-    let client = NexusClient::new(
+    let client = crate::test_client(
         &format!("http://127.0.0.1:{}", addr.port()),
         Some("nxs_pat_test".into()),
     )

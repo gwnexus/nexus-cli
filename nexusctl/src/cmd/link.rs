@@ -157,7 +157,7 @@ pub async fn link(api_url: &str, project_id: Option<&str>) -> anyhow::Result<()>
         ),
         Err(_) => None,
     };
-    super::vault::print_report(&super::vault::scaffold(&workspace, shadow_level.as_deref()));
+    super::vault::scaffold_and_report(&workspace, shadow_level.as_deref()).await?;
 
     Ok(())
 }
