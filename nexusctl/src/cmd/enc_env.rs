@@ -21,13 +21,10 @@ use nexus_core::api::NexusClient;
 use nexus_core::auth::PROJECT_TOKEN_ENV;
 use nexus_core::config;
 
-use super::env_filter::{EnvFilter, Mode, Verdict};
+use super::env_filter::{EnvFilter, Verdict};
 use super::preflight::CheckResult;
 
 pub(crate) const FILE: &str = "secrets/nexus.enc.env";
-
-/// The allow-list is enforced for this file from the start.
-pub(crate) const MODE: Mode = Mode::Enforce;
 
 const MIN_SOPS: (u64, u64, u64) = (3, 13, 3);
 
@@ -185,8 +182,7 @@ pub(crate) fn unused_note(workspace: &Path, setting: Setting) -> Option<String> 
         .then(|| format!("{FILE} is not used: the project is not set to {SETTING} = sops in Nexus"))
 }
 
-/// The variables of the file that the allow-list keeps from the agent. The
-/// repository chose them, so there is no transition as for the other files.
+/// The variables of the file that the allow-list keeps from the agent.
 pub(crate) fn not_allowed(filter: &EnvFilter, enc: &Encrypted) -> Option<CheckResult> {
     let names: Vec<&str> = enc
         .names

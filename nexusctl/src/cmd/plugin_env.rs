@@ -117,14 +117,14 @@ fn env_files(workspace: &Path, secrets: Setting) -> EnvFiles {
             continue;
         }
         let mut vars = super::run::parse_env_file(&path);
-        vars.retain(|k, v| filter.verdict(k, v, from_user).exported(env_filter::MODE));
+        vars.retain(|k, v| filter.verdict(k, v, from_user).exported());
         out.values.extend(vars);
     }
     if let Ok(Some(enc)) = enc_env::inspect(workspace, secrets) {
         out.encrypted = enc.names;
         out.values.retain(|k, _| !out.encrypted.contains(k));
         out.encrypted
-            .retain(|k| enc_env::verdict(&filter, k, "").exported(enc_env::MODE));
+            .retain(|k| enc_env::verdict(&filter, k, "").exported());
     }
     out
 }
@@ -534,7 +534,7 @@ mod tests {
         let files = env_files(dir.path(), Setting::Plain).values;
         let mut names: Vec<_> = files.keys().map(String::as_str).collect();
         names.sort_unstable();
-        assert_eq!(names, ["HEADROOM_MODE", "SENTRY_X"]);
+        assert_eq!(names, ["HEADROOM_MODE"]);
         // From the operator's own file the same name counts.
         std::fs::write(&local, "ANTHROPIC_API_KEY=x\n").unwrap();
         assert!(env_files(dir.path(), Setting::Plain)
