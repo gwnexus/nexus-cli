@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.3] - 2026-12-26
+
 ### Fixed
 - **The summary after a session never shows another session's totals:** with several open sessions it uses the one written to since the start, or shows no totals when that is not clear.
 - **Ctrl+C skips the whole summary after a session,** also while git still counts the changes.
