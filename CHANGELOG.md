@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - **The env allow-list is enforced.** `nexus run` no longer exports a variable from `.nexus/env` or `.env.nexus.local` that is not on the allow-list; 0.55 only warned. Before the upgrade, `nexus status` lists the names this affects. Add what your agents need to `[env] allow` in an untracked `.nexus/config.toml`, for example `allow = ["MY_TOKEN", "MYAPP_*"]`. A variable set in the shell is not filtered. The env files themselves are not changed.
 
+## [0.55.4] - 2026-12-26
+
 ### Fixed
 - **The dispatch manager loses and repeats no notice after a write error.** A half-written queue record no longer damages the next one, a notice counts as queued only once it is on disk, and a delivery whose record cannot be written is not sent again while the manager runs. An event that arrives while the manager is stopped on a still empty feed is not skipped.
 - **An open dispatches pane starts to listen after `nexus dispatch runner register`** without a restart, and shows the manager's state also while Nexus cannot be reached.
