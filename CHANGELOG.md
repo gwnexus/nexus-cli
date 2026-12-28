@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-28
+
 ### Added
 - **`nexus classification` shows a release for cloud models** and when it ends, also in `nexus status` and before a start. `set` says that a change ends an active release. Hubs without releases show nothing new.
 
