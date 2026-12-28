@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.4] - 2026-12-28
+
 ### Security
 - **Dependencies with known vulnerabilities updated:** `serde_json`, `url`, `quinn-udp`, `rustix` and `tokio`. The one in `serde_json`, which reads the answers of Nexus, can end the program on crafted input. CI now checks the locked dependencies weekly and on every change.
 

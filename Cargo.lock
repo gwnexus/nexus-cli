@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-core"
-version = "0.56.3"
+version = "0.56.4"
 dependencies = [
  "dirs",
  "libc",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-tests"
-version = "0.56.3"
+version = "0.56.4"
 dependencies = [
  "anyhow",
  "nexus-core",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "nexusctl"
-version = "0.56.3"
+version = "0.56.4"
 dependencies = [
  "anyhow",
  "clap",
