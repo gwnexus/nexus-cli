@@ -1491,7 +1491,7 @@ fn prompt(pending: &[(&Item, State)]) -> Vec<bool> {
     let theme = dialoguer::theme::ColorfulTheme::default();
     let choice = dialoguer::Select::with_theme(&theme)
         .with_prompt("Install them?")
-        .items(&["Review each", "Accept all", "Skip all"])
+        .items(["Review each", "Accept all", "Skip all"])
         .default(0)
         .interact_opt()
         .ok()
@@ -1506,7 +1506,7 @@ fn prompt(pending: &[(&Item, State)]) -> Vec<bool> {
                 if print_item(item, *state, Some(PREVIEW_LINES)) {
                     let pick = dialoguer::Select::with_theme(&theme)
                         .with_prompt(format!("Install {}?", item.label()))
-                        .items(&["Skip", "Install", "Show the full diff"])
+                        .items(["Skip", "Install", "Show the full diff"])
                         .default(0)
                         .interact_opt()
                         .ok()
