@@ -281,6 +281,18 @@ fn customer_dominates(plan: &ClassificationPatchResponse) -> bool {
             && plan.before.effective_level == plan.after.effective_level)
 }
 
+/// Why `set` stops when only the platform owner may make the change.
+const OWNER_ONLY: &str =
+    "only the platform owner can make this change, and only in the Nexus app: \
+     it takes the project out of the levels that block cloud models";
+
+/// Whether the hub will refuse this change over a token, for everyone.
+fn owner_only(plan: &ClassificationPatchResponse) -> bool {
+    plan.warnings
+        .iter()
+        .any(|w| w == "requires_platform_owner_in_app")
+}
+
 /// Whether the change flips the override flag, as the hub reports it or as
 /// the states show it.
 fn override_changes(plan: &ClassificationPatchResponse) -> bool {
@@ -351,7 +363,8 @@ fn plan_lines(
             }
         ));
     }
-    if customer_dominates(plan) {
+    // Never point to --force for a change the hub refuses anyway.
+    if customer_dominates(plan) && !owner_only(plan) {
         lines.push(String::new());
         lines.push(format!(
             "The customer level{} dominates: the effective level does not change. \
@@ -370,6 +383,8 @@ enum Decision {
     /// Nothing to change; the reason is printed.
     NoOp(String),
     DryRun,
+    /// Only the platform owner can do it, in the app.
+    OwnerOnly,
     /// A downgrade (as the hub rates it) without `--reason`.
     NeedsReason,
     /// Downgrade: the user types the project slug.
@@ -394,6 +409,9 @@ fn decide(
     }
     if dry_run {
         return Decision::DryRun;
+    }
+    if owner_only(plan) {
+        return Decision::OwnerOnly;
     }
     // Dropping the override restores the customer floor: a change, even when
     // the effective level stays the same.
@@ -479,6 +497,9 @@ fn expect_done(
         ClassificationPatchOutcome::ReasonRequired(error) => {
             anyhow::bail!("{error}: a downgrade needs --reason \"<text>\"")
         }
+        ClassificationPatchOutcome::PlatformOwnerRequired => {
+            anyhow::bail!("{OWNER_ONLY}; nothing changed")
+        }
     }
 }
 
@@ -537,6 +558,9 @@ pub async fn set(
         .map(|l| level_name(&current.levels, l));
     if json && dry_run {
         println!("{}", serde_json::to_string_pretty(&plan)?);
+        if owner_only(&plan) {
+            eprintln!("{OWNER_ONLY}");
+        }
         return Ok(false);
     }
     if !json {
@@ -558,7 +582,11 @@ pub async fn set(
             }
             return Ok(false);
         }
+        Decision::OwnerOnly => anyhow::bail!("{OWNER_ONLY}; nothing changed"),
         Decision::DryRun => {
+            if owner_only(&plan) {
+                println!("   {} {OWNER_ONLY}.", style("!").bold().yellow());
+            }
             println!("   {} Dry run: nothing changed.", style("i").bold().blue());
             return Ok(false);
         }

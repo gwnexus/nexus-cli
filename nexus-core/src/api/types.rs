@@ -833,7 +833,7 @@ pub struct ClassificationPatchResponse {
     pub after: ClassificationState,
     #[serde(default)]
     pub impact: ClassificationImpact,
-    /// e.g. `customer_dominates`.
+    /// e.g. `customer_dominates`, `requires_platform_owner_in_app`.
     #[serde(default)]
     pub warnings: Vec<String>,
     #[serde(default)]
@@ -851,6 +851,9 @@ pub enum ClassificationPatchOutcome {
     Conflict(String),
     /// 422: a downgrade needs a reason.
     ReasonRequired(String),
+    /// `platform_owner_required`: only the platform owner can make this
+    /// change, and only in the app; a token is always refused.
+    PlatformOwnerRequired,
 }
 
 /// `af_export.run_target`: `{ tool: "opencode"|"claude", workspace:

@@ -798,6 +798,12 @@ impl NexusClient {
             .and_then(|e| e.as_str())
             .map(str::to_string)
             .unwrap_or_else(|| format!("HTTP {}", status));
+        let owner_only = "platform_owner_required";
+        if status.is_client_error()
+            && (error == owner_only || value.get("code").is_some_and(|c| c == owner_only))
+        {
+            return Ok(ClassificationPatchOutcome::PlatformOwnerRequired);
+        }
         match status {
             StatusCode::BAD_REQUEST => Ok(ClassificationPatchOutcome::Invalid(error)),
             StatusCode::FORBIDDEN => Ok(ClassificationPatchOutcome::Forbidden(error)),
