@@ -45,10 +45,35 @@ pub(crate) fn delegates_for(gateway: Option<&str>) -> &'static str {
     }
 }
 
-/// `<effective> (<gateway class>, from <project|customer>)`.
+/// When the active release for cloud models ends; `None` without one.
+fn release_end(c: &ClassificationResponse) -> Option<String> {
+    let release = c.cloud_release.as_ref()?.as_ref()?;
+    Some(
+        release
+            .expires_at
+            .as_deref()
+            .map_or_else(|| "an unknown date".to_string(), readable_time),
+    )
+}
+
+/// `2027-01-27T06:00:00+00:00` as `2027-01-27 06:00 UTC`; a time in any other
+/// form stays as the hub sent it.
+fn readable_time(raw: &str) -> String {
+    let utc = raw.strip_suffix("+00:00").or_else(|| raw.strip_suffix('Z'));
+    match utc.and_then(|t| t.split_once('T')) {
+        Some((date, time)) if time.is_char_boundary(5) => format!("{date} {} UTC", &time[..5]),
+        _ => raw.to_string(),
+    }
+}
+
+/// `<effective> (<gateway class>, from <project|customer>)`, with the end of
+/// an active cloud release.
 pub(crate) fn summary_line(c: &ClassificationResponse) -> String {
+    let release = release_end(c)
+        .map(|end| format!(", cloud models released until {end}"))
+        .unwrap_or_default();
     format!(
-        "{} ({}, from {})",
+        "{} ({}, from {}{release})",
         c.effective_level,
         c.gateway_classification,
         c.effective_source.as_deref().unwrap_or("project")
@@ -91,11 +116,16 @@ fn action_names(ids: &[String], actions: &[ClassificationGateAction]) -> String 
         .join(", ")
 }
 
-/// Delegates as the hub reports them, else derived from the gateway class.
+/// Delegates as the hub reports them, else derived from the gateway class. A
+/// cloud release changes the gateway class only: delegates stay suppressed.
 fn delegates_of(c: &ClassificationResponse) -> String {
-    c.delegates
-        .clone()
-        .unwrap_or_else(|| delegates_for(Some(&c.gateway_classification)).to_string())
+    c.delegates.clone().unwrap_or_else(|| {
+        if release_end(c).is_some() {
+            "suppressed".to_string()
+        } else {
+            delegates_for(Some(&c.gateway_classification)).to_string()
+        }
+    })
 }
 
 /// Where the gateway may route this project.
@@ -141,7 +171,7 @@ fn show_lines(c: &ClassificationResponse) -> Vec<String> {
     } else {
         delegates.to_string()
     };
-    vec![
+    let mut lines = vec![
         format!(
             "Project level:    {}{}",
             opt_level(levels, c.project_level.as_deref()),
@@ -158,6 +188,18 @@ fn show_lines(c: &ClassificationResponse) -> Vec<String> {
             c.effective_source.as_deref().unwrap_or("project")
         ),
         format!("Gateway class:    {gateway}"),
+    ];
+    // A hub that does not send the field does not know releases: no line.
+    if c.cloud_release.is_some() {
+        lines.push(format!(
+            "Cloud release:    {}",
+            release_end(c).map_or_else(
+                || "none".to_string(),
+                |end| format!("active until {end} (granted by the platform owner in the app)")
+            )
+        ));
+    }
+    lines.extend([
         String::new(),
         "Consequences".to_string(),
         format!("  Lane delegates:     {delegates}"),
@@ -166,7 +208,8 @@ fn show_lines(c: &ClassificationResponse) -> Vec<String> {
             "  Blocked services:   {}",
             action_names(&c.blocked_actions, &c.actions)
         ),
-    ]
+    ]);
+    lines
 }
 
 fn show_json(c: &ClassificationResponse) -> serde_json::Value {
@@ -377,6 +420,17 @@ fn plan_lines(
     lines
 }
 
+/// Any change of the classification ends an active cloud release; the hub
+/// does not warn about it.
+fn release_note(current: &ClassificationResponse) -> Option<String> {
+    release_end(current).map(|end| {
+        format!(
+            "This project is released for cloud models until {end}. Any change of the \
+             classification ends that release; only the platform owner can grant a new one, in the app."
+        )
+    })
+}
+
 /// What `set` does after the plan.
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
@@ -560,6 +614,8 @@ pub async fn set(
         println!("{}", serde_json::to_string_pretty(&plan)?);
         if owner_only(&plan) {
             eprintln!("{OWNER_ONLY}");
+        } else if let Some(note) = release_note(&current) {
+            eprintln!("{note}");
         }
         return Ok(false);
     }
@@ -572,7 +628,13 @@ pub async fn set(
         println!();
     }
 
-    match decide(&plan, reason, force, dry_run) {
+    let decision = decide(&plan, reason, force, dry_run);
+    if !matches!(decision, Decision::NoOp(_) | Decision::OwnerOnly) {
+        if let Some(note) = release_note(&current) {
+            eprintln!("   {} {note}", style("!").bold().yellow());
+        }
+    }
+    match decision {
         Decision::NoOp(why) => {
             if json {
                 println!("{}", serde_json::to_string_pretty(&plan)?);
@@ -702,6 +764,19 @@ mod tests {
         p.impact.delegates = Some("rendered".into());
         p.impact.newly_allowed_actions = vec!["embedding_generation".into()];
         p
+    }
+
+    #[test]
+    fn test_readable_time() {
+        for (raw, shown) in [
+            ("2027-01-27T06:00:00+00:00", "2027-01-27 06:00 UTC"),
+            ("2027-01-27T06:00:00.123Z", "2027-01-27 06:00 UTC"),
+            ("2027-01-27T06:00:00+01:00", "2027-01-27T06:00:00+01:00"),
+            ("2027-01-27TZ", "2027-01-27TZ"),
+            ("soon", "soon"),
+        ] {
+            assert_eq!(readable_time(raw), shown);
+        }
     }
 
     #[test]

@@ -735,6 +735,24 @@ pub struct ClassificationCustomer {
     pub level: Option<String>,
 }
 
+/// An active release of a project for cloud models. Only the platform owner
+/// grants or ends one, in the app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudRelease {
+    /// ISO 8601 with offset.
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+/// Keeps `null` (`Some(None)`) apart from a missing field (`None`).
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(d).map(Some)
+}
+
 /// `GET /api/mcp/projects/{id}/classification`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClassificationResponse {
@@ -773,6 +791,16 @@ pub struct ClassificationResponse {
     /// customer level, also below it. Older hubs do not send it.
     #[serde(default, rename = "override")]
     pub project_override: bool,
+    /// The active release for cloud models. `Some(None)`: none; `None`: the
+    /// hub does not know releases. While one is active,
+    /// `gateway_classification` reflects it, but `delegates` and
+    /// `blocked_actions` still describe the level.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cloud_release: Option<Option<CloudRelease>>,
     pub revision: String,
     #[serde(default)]
     pub levels: Vec<ClassificationLevel>,

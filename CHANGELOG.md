@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`nexus classification` shows a release for cloud models** and when it ends, also in `nexus status` and before a start. `set` says that a change ends an active release. Hubs without releases show nothing new.
+
+### Changed
+- **`nexus classification set` explains changes that only the platform owner can make in the app** instead of naming project admin rights or `--force`, and does not send them.
+
 ## [0.56.4] - 2026-12-28
 
 ### Security

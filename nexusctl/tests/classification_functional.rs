@@ -131,3 +131,77 @@ fn an_owner_only_refusal_is_explained_and_not_retried() {
         assert_eq!(api.writes().len(), 1);
     }
 }
+
+/// An active release for cloud models is shown with its end, "none" when there
+/// is none, and nothing at all for a hub that does not know releases.
+#[test]
+fn a_cloud_release_is_shown_with_its_end() {
+    let (api, ws) = setup(&Backend::default());
+    let show = |release: Option<serde_json::Value>| {
+        let mut doc = vs_nfd();
+        if let Some(r) = release {
+            // As the hub answers it: the gateway class follows the release.
+            if !r.is_null() {
+                doc["gateway_classification"] = json!("confidential");
+            }
+            doc["cloud_release"] = r;
+        }
+        api.route("GET", &path(), 200, doc);
+        let text = ws.nexus(&api, &["classification"]);
+        text.assert_ok();
+        let out = ws.nexus(&api, &["classification", "--output", "json"]);
+        out.assert_ok();
+        let doc: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        (text.all(), doc)
+    };
+
+    let (text, doc) = show(Some(json!({"expires_at": "2027-01-27T06:00:00+00:00"})));
+    assert!(
+        text.contains("Cloud release:    active until 2027-01-27 06:00 UTC"),
+        "{text}"
+    );
+    assert!(text.contains("Lane delegates:     suppressed"), "{text}");
+    assert_eq!(
+        doc["cloud_release"]["expires_at"],
+        "2027-01-27T06:00:00+00:00"
+    );
+    assert_eq!(doc["consequences"]["delegates"], "suppressed");
+
+    let (text, doc) = show(Some(serde_json::Value::Null));
+    assert!(text.contains("Cloud release:    none"), "{text}");
+    assert_eq!(doc.get("cloud_release"), Some(&serde_json::Value::Null));
+
+    let (text, doc) = show(None);
+    assert!(!text.contains("Cloud release"), "{text}");
+    assert_eq!(doc.get("cloud_release"), None);
+}
+
+/// Any change ends an active release, so the plan says so.
+#[test]
+fn a_change_warns_that_it_ends_the_cloud_release() {
+    let (api, ws) = setup(&Backend::default());
+    let mut doc = vs_nfd();
+    api.route("PATCH", &path(), 200, lowering(json!([])));
+    for (release, warned) in [
+        (json!({"expires_at": "2027-01-27T06:00:00+00:00"}), true),
+        (serde_json::Value::Null, false),
+    ] {
+        doc["cloud_release"] = release;
+        api.route("GET", &path(), 200, doc.clone());
+        for extra in [&[][..], &["--output", "json"][..]] {
+            let args = [
+                &["classification", "set", "internal", "--dry-run"][..],
+                extra,
+            ]
+            .concat();
+            let out = ws.nexus(&api, &args);
+            out.assert_ok();
+            assert_eq!(
+                out.all().contains("ends that release"),
+                warned,
+                "{}",
+                out.all()
+            );
+        }
+    }
+}

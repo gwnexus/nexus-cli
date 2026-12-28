@@ -1091,9 +1091,17 @@ the dashboard. If the classification changed since it was read
 `nexus status` and the `nexus run` pre-launch check show
 `classification: <effective> (<gateway class>, from <project|customer>)`.
 
+The platform owner can release a single project for cloud models for a
+limited time, only in the Nexus app. While a release is active, the output
+shows its end (`Cloud release: active until ...`) and the gateway class it
+leads to; lane delegates stay suppressed. Any change of the classification
+ends the release, and `set` says so. Taking a project out of the levels that
+block cloud models is also reserved to the platform owner in the app: `set`
+stops with that hint, and `--force` does not change it.
+
 **Why are my delegates missing?** Lane delegates are not rendered when the
-gateway class is `restricted` (e.g. strictly confidential, VS-Vertraulich
-and above, EU CONFIDENTIAL and above). `nexus pull` and `nexus doctor
+gateway class is `restricted` (e.g. strictly confidential; the hub decides
+which levels are, see `nexus classification levels`). `nexus pull` and `nexus doctor
 claude` say so; `nexus classification` shows which level is responsible.
 Lane actors still run in their own session: `nexus actors run <slug>` or
 `nexus run --actor-panes`.
